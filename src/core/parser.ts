@@ -542,13 +542,15 @@ function analyzeDateException(text: string, context: ParseContext): ParseResult 
   const startMinute = match ? timeAfterOne(`${Number(match[2])}點後`, context) : { hour: context.dayWindow.startMinute, unresolved: false };
   if (startMinute.unresolved || startMinute.hour === undefined) {
     const issue: ParseIssue = { code: 'ambiguous-meridiem', message: '「1點後」可能是凌晨或下午，請先確認。', source: text, severity: 'review' };
+    const busy = intervalFor(blockedDates[0]!, 0, 1440, context.timeZone);
+    const intervals: AvailabilityInterval[] = busy ? [{ ...busy, status: 'unavailable', confirmed: true, source: text }] : [];
     const fact: SemanticFact = {
       ...(context.participantId ? { participantId: context.participantId } : {}),
       ...(context.participantName ? { participantName: context.participantName } : {}),
       source: text,
-      sourceSpan: { start: 0, end: text.length }, dateScope: listDates(context), status: 'possible', certainty: 'unresolved', unresolvedFields: ['startTime']
+      sourceSpan: { start: 0, end: text.length }, dateScope: listDates(context).filter((date) => date !== blockedDates[0]), status: 'possible', certainty: 'unresolved', unresolvedFields: ['startTime']
     };
-    return { intervals: [], issues: [issue], facts: [fact] };
+    return { intervals, issues: [issue], facts: [...intervals.map((interval) => factForInterval(interval, context, text, { start: 0, end: text.length })), fact] };
   }
   const start = match ? startMinute.hour * 60 : context.dayWindow.startMinute;
   for (const date of listDates(context)) {

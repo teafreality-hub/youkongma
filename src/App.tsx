@@ -1,23 +1,22 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { CalendarDays, Check, ClipboardCopy, Download, FileUp, Plus, Trash2, Users } from 'lucide-react';
+import { CalendarDays, Check, ClipboardCopy, Download, FileUp, Plus, Trash2 } from 'lucide-react';
 import { DateTime } from 'luxon';
-import type { CandidateSlot, ParseIssue, ParticipantSchedule } from './core/types';
+import type { ParseIssue, ParticipantSchedule, SemanticFact, UnresolvedQuestion } from './core/types';
 import { ingestTranscript } from './core/ingest';
-import { EventSchema, type EventRecord, type ParticipantRecord } from './core/models';
-import { findCandidateSlots } from './core/scheduling';
-import { findCommonAvailability } from './core/common-availability';
-import { resolveQuickInput } from './core/quick-input';
+import { EventSchema, type EventRecord, type ParticipantRecord, type SourceMessageRecord } from './core/models';
+import { findMatchingWindows } from './core/common-availability';
 import { createBackup, parseBackup } from './storage/backup';
 import { clearAllEvents, deleteEvent, listEvents, saveEvent } from './storage/db';
-import { buildCsv, buildIcs, buildPlainText } from './import-export/export';
 import { parseAvailabilityTable } from './import-export/table';
+import { buildCsv, buildIcs } from './import-export/export';
+import { resolveQuickInput } from './core/quick-input';
 
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Taipei';
 
 function newEvent(): EventRecord {
   const today = DateTime.now().setZone(zone).toISODate() ?? '2026-01-01';
   return {
-    id: crypto.randomUUID(), title: '共同空檔統計', startDate: today,
+    id: crypto.randomUUID(), title: '有空嗎', startDate: today,
     endDate: DateTime.fromISO(today, { zone: 'UTC' }).plus({ days: 7 }).toISODate()!,
     timeZone: zone, durationMinutes: 120, stepMinutes: 15,
     dayWindow: { startMinute: 540, endMinute: 1380 }, allowCrossMidnight: false,
@@ -28,35 +27,54 @@ function newEvent(): EventRecord {
 function saveFile(name: string, content: string, type: string) {
   const url = URL.createObjectURL(new Blob([content], { type }));
   const anchor = document.createElement('a');
-  anchor.href = url; anchor.download = name; anchor.click();
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
   URL.revokeObjectURL(url);
 }
 
-function eventDays(event: EventRecord): string[] {
-  const start = DateTime.fromISO(event.startDate, { zone: 'UTC' });
-  const end = DateTime.fromISO(event.endDate, { zone: 'UTC' });
-  if (!start.isValid || !end.isValid || end < start || end.diff(start, 'days').days >= 366) return [];
-  const dates: string[] = [];
-  for (let date = start; date <= end; date = date.plus({ days: 1 })) dates.push(date.toISODate()!);
-  return dates;
-}
-
-function localInterval(date: string, minute: number, timeZone: string): number {
-  return DateTime.fromISO(date, { zone: timeZone }).startOf('day').plus({ minutes: minute }).toMillis();
-}
-
-function dateTimeLabel(value: number, timeZone: string): string {
-  return DateTime.fromMillis(value, { zone: timeZone }).toFormat('M/d (ccc) HH:mm');
-}
-
-function clockValue(value: number, timeZone: string): string {
+function timeLabel(value: number, timeZone: string) {
   return DateTime.fromMillis(value, { zone: timeZone }).toFormat('HH:mm');
 }
 
-function setTimeOnDate(date: string, time: string, timeZone: string): number | null {
-  const [hour, minute] = time.split(':').map(Number);
-  const value = DateTime.fromISO(date, { zone: timeZone }).set({ hour, minute, second: 0, millisecond: 0 });
-  return value.isValid && value.getPossibleOffsets().length === 1 ? value.toMillis() : null;
+function dateTimeLabel(value: number, timeZone: string) {
+  return DateTime.fromMillis(value, { zone: timeZone }).toFormat('M/d (ccc)');
+}
+
+function inputKey(event: EventRecord, durationMinutes: number, transcript: string, referenceDate = '') {
+  return [event.startDate, event.endDate, event.timeZone, event.dayWindow.startMinute, event.dayWindow.endMinute, event.allowCrossMidnight, durationMinutes, referenceDate, transcript].join('|');
+}
+
+function durationFromInputs(hours: string, minutes: string): number | undefined {
+  if (!/^\d+$/.test(hours) || !/^\d+$/.test(minutes)) return undefined;
+  const hourValue = Number(hours);
+  const minuteValue = Number(minutes);
+  const total = hourValue * 60 + minuteValue;
+  return hourValue <= 24 && minuteValue <= 59 && total >= 5 && total <= 1440 ? total : undefined;
+}
+
+function buildQuestions(messages: SourceMessageRecord[], participants: ParticipantRecord[]): UnresolvedQuestion[] {
+  return messages.flatMap((message) => {
+    const issues = message.issues ?? [];
+    const unresolvedFacts = (message.facts ?? []).filter((fact) => fact.certainty === 'unresolved');
+    if (!issues.length && !unresolvedFacts.length) return [];
+    const participant = participants.find((person) => person.id === message.participantId);
+    const fields = [...new Set(unresolvedFacts.flatMap((fact) => fact.unresolvedFields))];
+    const firstStart = unresolvedFacts.find((fact) => fact.start !== undefined)?.start;
+    const firstEnd = unresolvedFacts.find((fact) => fact.end !== undefined)?.end;
+    return [{
+      sourceMessageId: message.id,
+      participantId: message.participantId ?? '',
+      participantName: participant?.name ?? '未指定成員',
+      sourceText: message.rawText,
+      code: issues[0]?.code ?? 'unresolved',
+      message: [...new Set(issues.map((issue) => issue.message))].join('；') || '這則回覆仍有內容待確認。',
+      dateScope: [...new Set(unresolvedFacts.flatMap((fact) => fact.dateScope))],
+      ...(firstStart === undefined ? {} : { start: firstStart }),
+      ...(firstEnd === undefined ? {} : { end: firstEnd }),
+      unresolvedFields: fields.length ? fields : ['availability']
+    }];
+  });
 }
 
 function App() {
@@ -64,13 +82,16 @@ function App() {
   const [event, setEvent] = useState<EventRecord | null>(null);
   const [transcript, setTranscript] = useState('');
   const [referenceDate, setReferenceDate] = useState('');
+  const [durationHours, setDurationHours] = useState('2');
+  const [durationMinutes, setDurationMinutes] = useState('0');
+  const [setupConfirmed, setSetupConfirmed] = useState(false);
+  const [hasAnalyzed, setHasAnalyzed] = useState(false);
+  const [analysisSnapshot, setAnalysisSnapshot] = useState('');
+  const [questions, setQuestions] = useState<UnresolvedQuestion[]>([]);
+  const [questionTimes, setQuestionTimes] = useState<Record<string, { start: string; end: string }>>({});
   const [reviewIssues, setReviewIssues] = useState<ParseIssue[]>([]);
   const [notice, setNotice] = useState('資料只儲存在這部裝置的瀏覽器中。');
-  const [manualParticipant, setManualParticipant] = useState('');
-  const [manualDate, setManualDate] = useState('');
-  const [manualStart, setManualStart] = useState('09:00');
-  const [manualEnd, setManualEnd] = useState('10:00');
-  const [showHistory, setShowHistory] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [hasCleared, setHasCleared] = useState(false);
 
   useEffect(() => {
@@ -81,10 +102,23 @@ function App() {
         await saveEvent(initial);
         found = [initial];
       }
+      const current = found[0]!;
+      const restoredText = current.messages
+        .filter((message) => message.source === 'chat-transcript')
+        .map((message) => {
+          const name = current.participants.find((person) => person.id === message.participantId)?.name;
+          return name ? `${name}：${message.rawText}` : message.rawText;
+        }).join('\n');
       setEvents(found);
-      setEvent(found[0]!);
+      setEvent(current);
+      setDurationHours(String(Math.floor(current.durationMinutes / 60)));
+      setDurationMinutes(String(current.durationMinutes % 60));
+      setTranscript(restoredText);
+      setQuestions(buildQuestions(current.messages, current.participants));
+      setHasAnalyzed(current.messages.some((message) => message.source === 'chat-transcript'));
+      setSetupConfirmed(current.messages.some((message) => message.source === 'chat-transcript'));
+      setAnalysisSnapshot(inputKey(current, current.durationMinutes, restoredText));
       setReferenceDate('');
-      setManualDate(found[0]!.startDate);
     })();
   }, []);
 
@@ -96,246 +130,434 @@ function App() {
         void saveEvent(next).then(async () => setEvents(await listEvents()));
         setNotice('已儲存在這部裝置。');
       } catch {
-        setNotice('日期範圍或時區設定無效，請修正後再儲存。');
+        setNotice('設定無效，請檢查日期、時長或時區。');
       }
     }, 300);
     return () => window.clearTimeout(timer);
   }, [event]);
 
-  const commonIntervals = useMemo(() => event ? findCommonAvailability(event.participants, event.requiredParticipantIds) : [], [event]);
+  const totalDuration = durationFromInputs(durationHours, durationMinutes);
+  const rangeValid = Boolean(event && event.startDate && event.endDate && event.endDate >= event.startDate
+    && DateTime.fromISO(event.startDate, { zone: 'UTC' }).isValid && DateTime.fromISO(event.endDate, { zone: 'UTC' }).isValid
+    && DateTime.fromISO(event.endDate, { zone: 'UTC' }).diff(DateTime.fromISO(event.startDate, { zone: 'UTC' }), 'days').days < 366);
+  const stale = Boolean(event && hasAnalyzed && analysisSnapshot !== inputKey(event, totalDuration ?? -1, transcript, referenceDate));
+  const matchingWindows = useMemo(() => {
+    const current = event;
+    if (!current || !hasAnalyzed || stale || !totalDuration || !rangeValid) return [];
+    const start = DateTime.fromISO(current.startDate, { zone: current.timeZone }).startOf('day').toMillis();
+    const end = DateTime.fromISO(current.endDate, { zone: current.timeZone }).plus({ days: 1 }).startOf('day').toMillis();
+    const participants = current.participants.map((person): ParticipantSchedule => ({
+      id: person.id,
+      name: person.name,
+      required: current.requiredParticipantIds.includes(person.id),
+      ...(person.maxDurationMinutes === undefined ? {} : { maxDurationMinutes: person.maxDurationMinutes }),
+      availability: person.availability.map((interval) => ({
+        start: interval.start, end: interval.end, status: interval.status, confirmed: interval.confirmed,
+        source: interval.source,
+        ...(interval.preference === undefined ? {} : { preference: interval.preference }),
+        ...(interval.maxDurationMinutes === undefined ? {} : { maxDurationMinutes: interval.maxDurationMinutes })
+      }))
+    }));
+    return findMatchingWindows(participants, {
+      window: { start, end }, durationMs: totalDuration * 60_000,
+      requiredParticipantIds: current.requiredParticipantIds
+    });
+  }, [event, hasAnalyzed, stale, totalDuration, rangeValid]);
 
-  const slots = useMemo(() => {
-    if (!event) return [];
-    const result: CandidateSlot[] = [];
-    for (const date of eventDays(event)) {
-      const start = localInterval(date, event.dayWindow.startMinute, event.timeZone);
-      const end = localInterval(date, event.dayWindow.endMinute, event.timeZone);
-      result.push(...findCandidateSlots({
-        participants: event.participants.map((person): ParticipantSchedule => ({
-          id: person.id, name: person.name, required: person.required,
-          availability: person.availability.map((interval) => ({
-            start: interval.start, end: interval.end, status: interval.status,
-            confirmed: interval.confirmed, source: interval.source,
-            ...(interval.preference !== undefined ? { preference: interval.preference } : {})
-          }))
-        })),
-        window: { start, end },
-        durationMs: event.durationMinutes * 60_000,
-        stepMs: event.stepMinutes * 60_000,
-        requiredParticipantIds: event.requiredParticipantIds
-      }));
-    }
-    return result.sort((a, b) => Number(b.requiredPresent) - Number(a.requiredPresent) || b.attendingIds.length - a.attendingIds.length || b.preferenceScore - a.preferenceScore || a.start - b.start);
-  }, [event]);
-
-  if (!event && hasCleared) return <main className="page-shell cleared-page"><section className="panel"><p className="eyebrow">本機資料</p><h1>統計資料已清除</h1><p className="muted">這部裝置上的統計內容、貼上文字和校對結果都已移除。</p><button className="button primary" onClick={async () => { const created = newEvent(); await saveEvent(created); setEvents([created]); setEvent(created); setReferenceDate(''); setManualDate(created.startDate); setHasCleared(false); }}><Plus size={17} />開始新統計</button></section></main>;
+  if (!event && hasCleared) return <main className="page-shell cleared-page"><section className="panel"><p className="eyebrow">本機資料</p><h1>統計資料已清除</h1><p className="muted">這部裝置上的統計內容、貼上文字和校對結果都已移除。</p><button className="button primary" onClick={async () => { const created = newEvent(); await saveEvent(created); setEvents([created]); setEvent(created); setHasCleared(false); setSetupConfirmed(false); setHasAnalyzed(false); setTranscript(''); }}><Plus size={17} />開始新統計</button></section></main>;
   if (!event) return <main className="loading">正在開啟空檔統計…</main>;
+
   const currentEvent = event;
+  const validForAnalysis = setupConfirmed && rangeValid && totalDuration !== undefined && transcript.trim().length > 0;
 
-  const update = (partial: Partial<EventRecord>) => setEvent((current) => current ? { ...current, ...partial, updatedAt: Date.now() } : current);
-  const updateParticipant = (id: string, patch: Partial<ParticipantRecord>) => update({ participants: currentEvent.participants.map((person) => person.id === id ? { ...person, ...patch } : person) });
-  const totalMessages = event.messages.length;
-  const commonRequiredCount = event.requiredParticipantIds.length || event.participants.length;
-  const commonHeading = commonRequiredCount === event.participants.length ? '全員共同空檔' : '納入成員共同空檔';
-  const commonAttendanceLabel = commonRequiredCount === event.participants.length
-    ? `${commonRequiredCount}/${event.participants.length} 位成員已確認有空`
-    : `${commonRequiredCount} 位納入成員已確認有空`;
+  const updateEvent = (partial: Partial<EventRecord>) => setEvent((current) => current ? { ...current, ...partial, updatedAt: Date.now() } : current);
 
-  function parseReplies() {
-    const today = DateTime.now().setZone(currentEvent.timeZone).toISODate() ?? currentEvent.startDate;
-    const resolved = resolveQuickInput(transcript, today);
-    if (!resolved.ok) {
-      setReviewIssues([{ code: 'range-review', message: resolved.message, source: transcript.trim() || '（尚未貼上內容）', severity: 'review' }]);
-      setNotice(resolved.message);
+  function setPreset(minutes: number) {
+    setDurationHours(String(Math.floor(minutes / 60)));
+    setDurationMinutes(String(minutes % 60));
+    setSetupConfirmed(false);
+  }
+
+  function confirmSetup() {
+    if (!rangeValid || totalDuration === undefined) {
+      setNotice(!rangeValid ? '請填寫有效的活動開始與結束日期。' : '活動時長須介於 5 分鐘至 24 小時。');
       return;
     }
+    updateEvent({ durationMinutes: totalDuration });
+    setSetupConfirmed(true);
+    setNotice('已確認活動日期範圍與持續時長。');
+  }
 
+  function parseReplies() {
+    if (!validForAnalysis) return;
+    let analysisText = transcript;
+    if (/^\s*(?:統計範圍|日期範圍)\s*[:：]/u.test(transcript)) {
+      const resolved = resolveQuickInput(transcript, DateTime.now().setZone(currentEvent.timeZone).toISODate() ?? currentEvent.startDate);
+      if (!resolved.ok) {
+        const issue = { code: 'range-review', message: resolved.message, source: transcript.split(/\r?\n/u)[0] ?? transcript, severity: 'review' as const };
+        setReviewIssues([issue]);
+        setNotice('貼文中的日期範圍無法辨識；請確認活動日期欄位或移除第一行日期範圍。');
+        return;
+      }
+      if (resolved.startDate !== currentEvent.startDate || resolved.endDate !== currentEvent.endDate) {
+        setReviewIssues([{ code: 'range-conflict', message: '貼文日期範圍與上方已確認的日期不同，請選擇一個範圍後再分析。', source: transcript.split(/\r?\n/u)[0] ?? transcript, severity: 'review' }]);
+        setNotice('貼文中的日期範圍與上方設定不一致，系統沒有覆蓋已確認的日期。');
+        return;
+      }
+      analysisText = resolved.transcript;
+    }
     const base: EventRecord = {
       ...currentEvent,
-      startDate: resolved.startDate,
-      endDate: resolved.endDate,
+      durationMinutes: totalDuration!,
       participants: [],
       requiredParticipantIds: [],
       messages: []
     };
-    const result = ingestTranscript(base, resolved.transcript, referenceDate || undefined);
+    const result = ingestTranscript(base, analysisText, referenceDate || undefined);
     const participants = result.participants.map((person) => ({ ...person, required: true }));
-    update({
-      startDate: resolved.startDate,
-      endDate: resolved.endDate,
+    updateEvent({
       participants,
       requiredParticipantIds: participants.map((person) => person.id),
-      messages: result.messages
+      messages: result.messages,
+      durationMinutes: totalDuration!
     });
-    setManualDate(resolved.startDate);
+    setQuestions(result.unresolvedQuestions);
     setReviewIssues(result.issues);
-    setNotice(`已整理 ${result.messages.length} 則回覆；所有成員預設納入共同空檔計算，請先校對待確認內容。`);
+    setHasAnalyzed(true);
+    setAnalysisSnapshot(inputKey(currentEvent, totalDuration!, transcript, referenceDate));
+    setNotice(`已辨識 ${participants.length} 位成員；尚未確認的內容不會列入共同時段。`);
   }
 
-  function addManualInterval(e: FormEvent) {
-    e.preventDefault();
-    const base = currentEvent;
-    const participant = base.participants.find((person) => person.id === manualParticipant);
-    const start = setTimeOnDate(manualDate, manualStart, base.timeZone);
-    const end = setTimeOnDate(manualDate, manualEnd, base.timeZone);
-    if (!participant || start === null || end === null || end <= start || manualDate < base.startDate || manualDate > base.endDate) {
-      setNotice('手動時段無效，請檢查日期與起訖時間。'); return;
+  async function copyResults() {
+    if (stale || !matchingWindows.length || totalDuration === undefined) return;
+    const current = event;
+    if (!current) return;
+    const lines = [
+      `有空嗎｜${current.startDate}～${current.endDate}｜活動時長 ${formatDuration(totalDuration)}`,
+      `已辨識 ${current.participants.length} 位成員`,
+      ...matchingWindows.map((window) => `${dateTimeLabel(window.start, current.timeZone)} ${timeLabel(window.start, current.timeZone)}–${timeLabel(window.end, current.timeZone)}；可開始 ${timeLabel(window.legalStartBounds.earliest, current.timeZone)}–${timeLabel(window.legalStartBounds.latest, current.timeZone)}`)
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setNotice('已複製符合時長的共同時段。');
+    } catch {
+      setNotice('無法使用剪貼簿，請在「更多」下載文字結果。');
     }
-    updateParticipant(participant.id, { availability: [...participant.availability, { start, end, status: 'available', confirmed: true, source: '人工新增' }] });
-    setNotice(`已為 ${participant.name} 新增確認有空的時段。`);
   }
 
-  function confirmInterval(person: ParticipantRecord, index: number) {
-    updateParticipant(person.id, { availability: person.availability.map((interval, current) => current === index ? { ...interval, status: 'available', confirmed: true } : interval) });
-  }
-
-  function importCsv(file?: File) {
-    if (!file) return;
-    const base = currentEvent;
-    void file.text().then((text) => {
-      const parsed = parseAvailabilityTable(text);
-      const people = [...base.participants];
-      for (const row of parsed.rows) {
-        const person = people.find((candidate) => candidate.name === row.participantName) ?? (() => {
-          const created: ParticipantRecord = { id: crypto.randomUUID(), name: row.participantName, required: false, availability: [] };
-          people.push(created); return created;
-        })();
-        const start = setTimeOnDate(row.date, row.start === '24:00' ? '00:00' : row.start, base.timeZone);
-        const end = row.end === '24:00' ? localInterval(row.date, 1440, base.timeZone) : setTimeOnDate(row.date, row.end, base.timeZone);
-        if (start !== null && end !== null && end > start) person.availability.push({ start, end, status: row.status, confirmed: row.status !== 'possible', source: `CSV：${row.source}` });
-      }
-      update({ participants: people });
-      setReviewIssues(parsed.issues);
-      setNotice(`CSV 已匯入 ${parsed.rows.length} 筆空檔時段。`);
+  function confirmQuestion(question: UnresolvedQuestion) {
+    const current = event;
+    if (!current) return;
+    const times = questionTimes[question.sourceMessageId];
+    if (!times?.start || !times.end || !question.dateScope.length || !question.participantId) {
+      setNotice('請先補上明確日期與起訖時間；引用他人的回覆不會自動複製。');
+      return;
+    }
+    const startMinute = parseClock(times.start);
+    const endMinute = parseClock(times.end);
+    if (startMinute === undefined || endMinute === undefined || (endMinute <= startMinute && !current.allowCrossMidnight)) {
+      setNotice('請確認時間格式，結束時間必須晚於開始時間。');
+      return;
+    }
+    const participant = current.participants.find((person) => person.id === question.participantId);
+    if (!participant) return;
+    const additions = question.dateScope.flatMap((date) => {
+      const start = DateTime.fromISO(date, { zone: current.timeZone }).startOf('day').plus({ minutes: startMinute }).toMillis();
+      const end = DateTime.fromISO(date, { zone: current.timeZone }).startOf('day').plus({ minutes: endMinute <= startMinute ? endMinute + 1440 : endMinute }).toMillis();
+      return end > start ? [{ start, end, status: 'available' as const, confirmed: true, source: `人工確認：${question.sourceText}` }] : [];
     });
+    if (!additions.length) return;
+    const confirmedFacts: SemanticFact[] = additions.map((interval) => ({
+      participantId: participant.id,
+      participantName: participant.name,
+      sourceMessageId: question.sourceMessageId,
+      source: question.sourceText,
+      sourceSpan: { start: 0, end: question.sourceText.length },
+      dateScope: [DateTime.fromMillis(interval.start, { zone: current.timeZone }).toISODate()!],
+      status: 'available', start: interval.start, end: interval.end,
+      certainty: 'confirmed', unresolvedFields: []
+    }));
+    const messages = current.messages.map((message) => message.id === question.sourceMessageId ? {
+      ...message,
+      issues: [],
+      facts: [...(message.facts ?? []).filter((fact) => fact.certainty !== 'unresolved'), ...confirmedFacts]
+    } : message);
+    updateEvent({
+      participants: current.participants.map((person) => person.id === participant.id ? { ...person, availability: [...person.availability, ...additions] } : person),
+      messages
+    });
+    setQuestions((current) => current.filter((item) => item.sourceMessageId !== question.sourceMessageId));
+    setReviewIssues((current) => current.filter((issue) => issue.source !== `${question.participantName}：${question.sourceText}`));
+    setQuestionTimes((current) => { const next = { ...current }; delete next[question.sourceMessageId]; return next; });
+    setNotice(`已將 ${question.participantName} 的 ${question.dateScope.length} 個日期加入確認空檔。`);
+  }
+
+  function addManualInterval(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const current = event;
+    if (!current) return;
+    const form = new FormData(e.currentTarget);
+    const participantId = String(form.get('participant') ?? '');
+    const date = String(form.get('date') ?? '');
+    const startText = String(form.get('start') ?? '');
+    const endText = String(form.get('end') ?? '');
+    const participant = current.participants.find((person) => person.id === participantId);
+    const start = makeLocalTime(date, startText, current.timeZone);
+    const end = makeLocalTime(date, endText, current.timeZone);
+    if (!participant || start === undefined || end === undefined || end <= start || date < current.startDate || date > current.endDate) {
+      setNotice('手動時段無效，請檢查日期與起訖時間。');
+      return;
+    }
+    updateEvent({ participants: current.participants.map((person) => person.id === participantId ? {
+      ...person, availability: [...person.availability, { start, end, status: 'available', confirmed: true, source: '人工新增' }]
+    } : person) });
+    setNotice(`已為 ${participant.name} 新增確認時段。`);
+  }
+
+  function addManualParticipant() {
+    const current = event;
+    if (!current) return;
+    const participant: ParticipantRecord = { id: crypto.randomUUID(), name: '新成員', required: true, availability: [] };
+    updateEvent({
+      participants: [...current.participants, participant],
+      requiredParticipantIds: [...current.requiredParticipantIds, participant.id]
+    });
+  }
+
+  async function importCsv(file?: File) {
+    if (!file) return;
+    const current = event;
+    if (!current) return;
+    const parsed = parseAvailabilityTable(await file.text());
+    const participants = [...current.participants];
+    for (const row of parsed.rows) {
+      const participant = participants.find((person) => person.name === row.participantName) ?? (() => {
+        const created: ParticipantRecord = { id: crypto.randomUUID(), name: row.participantName, required: true, availability: [] };
+        participants.push(created);
+        return created;
+      })();
+      const start = makeLocalTime(row.date, row.start, current.timeZone);
+      const end = makeLocalTime(row.date, row.end, current.timeZone);
+      if (start !== undefined && end !== undefined && end > start) participant.availability.push({ start, end, status: row.status, confirmed: row.status !== 'possible', source: `CSV：${row.source}` });
+    }
+    updateEvent({ participants, requiredParticipantIds: participants.map((person) => person.id) });
+    setReviewIssues(parsed.issues);
+    setNotice(`CSV 已匯入 ${parsed.rows.length} 筆空檔時段。`);
   }
 
   async function restoreBackup(file?: File) {
     if (!file) return;
-    const base = currentEvent;
     try {
       const backup = parseBackup(await file.text());
       for (const saved of backup.events) await saveEvent(saved);
-      const found = await listEvents(); setEvents(found); setEvent(found[0] ?? base);
+      const found = await listEvents();
+      const restored = found[0] ?? currentEvent;
+      setEvents(found);
+      setEvent(restored);
+      const restoredText = restored.messages.map((message) => {
+        const name = restored.participants.find((person) => person.id === message.participantId)?.name;
+        return name ? `${name}：${message.rawText}` : message.rawText;
+      }).join('\n');
+      setTranscript(restoredText);
+      setQuestions(buildQuestions(restored.messages, restored.participants));
+      setHasAnalyzed(restored.messages.length > 0);
+      setSetupConfirmed(restored.messages.length > 0);
+      setDurationHours(String(Math.floor(restored.durationMinutes / 60)));
+      setDurationMinutes(String(restored.durationMinutes % 60));
+      setAnalysisSnapshot(inputKey(restored, restored.durationMinutes, restoredText));
       setNotice(`已還原 ${backup.events.length} 份統計。`);
     } catch {
       setNotice('備份檔格式或版本無效，沒有匯入資料。');
     }
   }
 
-  function exportImage(slot: CandidateSlot) {
-    const base = currentEvent;
-    const canvas = document.createElement('canvas'); canvas.width = 1000; canvas.height = 560;
-    const context = canvas.getContext('2d'); if (!context) return;
-    context.fillStyle = '#f7f4ed'; context.fillRect(0, 0, canvas.width, canvas.height);
-    context.fillStyle = '#264238'; context.font = 'bold 48px sans-serif'; context.fillText(base.title, 72, 110);
-    context.fillStyle = '#586a60'; context.font = '30px sans-serif'; context.fillText(dateTimeLabel(slot.start, base.timeZone), 72, 195);
-    context.fillStyle = '#162b22'; context.font = 'bold 64px sans-serif';
-    context.fillText(`${clockValue(slot.start, base.timeZone)}–${clockValue(slot.end, base.timeZone)}`, 72, 295);
-    context.font = '32px sans-serif'; context.fillText(`確定有空 ${slot.attendingIds.length}/${base.participants.length} 人`, 72, 380);
-    const names = slot.attendingIds.map((id) => base.participants.find((p) => p.id === id)?.name).filter(Boolean).join('、');
-    context.fillText(names || '尚無成員確認有空', 72, 440);
-    context.font = '22px sans-serif'; context.fillStyle = '#718078'; context.fillText('由「有空嗎」整理 · 結果可供確認', 72, 510);
-    canvas.toBlob((blob) => { if (blob) { const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = '有空嗎-推薦時段.png'; link.click(); URL.revokeObjectURL(url); } });
+  function downloadMatchingCsv() {
+    const current = event;
+    if (!current) return;
+    const rows = matchingWindows.map((window) => ({
+      start: window.legalStartBounds.earliest,
+      end: window.legalStartBounds.earliest + (totalDuration ?? 0) * 60_000,
+      attendingIds: window.participantIds,
+      possibleIds: [], unavailableIds: [], unknownIds: [], requiredPresent: true,
+      attendanceRatio: 1, preferenceScore: 0
+    }));
+    saveFile('有空嗎-完全符合時段.csv', buildCsv(rows, current.participants, current.timeZone), 'text/csv;charset=utf-8');
   }
 
-  function exportIcs(slot: CandidateSlot) {
-    const base = currentEvent;
-    saveFile('有空嗎-推薦時段.ics', buildIcs(base.title, slot.start, slot.end, base.timeZone, slot.attendingIds.map((id) => base.participants.find((person) => person.id === id)?.name).filter(Boolean).join('、')), 'text/calendar;charset=utf-8');
+  function downloadMatchingText() {
+    const current = event;
+    if (!current) return;
+    const lines = matchingWindows.map((window) => `${dateTimeLabel(window.start, current.timeZone)} ${timeLabel(window.start, current.timeZone)}–${timeLabel(window.end, current.timeZone)}；可開始 ${timeLabel(window.legalStartBounds.earliest, current.timeZone)}–${timeLabel(window.legalStartBounds.latest, current.timeZone)}`);
+    saveFile('有空嗎-完全符合時段.txt', lines.join('\n'), 'text/plain;charset=utf-8');
   }
 
-  const topSlots = slots.slice(0, 60);
-  const heatHours = Array.from({ length: Math.ceil((currentEvent.dayWindow.endMinute - currentEvent.dayWindow.startMinute) / 60) }, (_, index) => currentEvent.dayWindow.startMinute + index * 60);
-  function bestSlotInHour(date: string, hourStartMinute: number) {
-    const bucketStart = localInterval(date, hourStartMinute, currentEvent.timeZone);
-    return slots.filter((slot) => slot.start >= bucketStart && slot.start < bucketStart + 60 * 60_000)
-      .sort((left, right) => right.attendingIds.length - left.attendingIds.length || left.start - right.start)[0];
+  function downloadFirstCalendar() {
+    const first = matchingWindows[0];
+    const current = event;
+    if (!first || totalDuration === undefined || !current) return;
+    const start = first.legalStartBounds.earliest;
+    saveFile('有空嗎-第一個符合時段.ics', buildIcs(current.title, start, start + totalDuration * 60_000, current.timeZone, current.participants.map((person) => person.name).join('、')), 'text/calendar;charset=utf-8');
   }
-  return <main className="page-shell">
+
+  return <main className="page-shell compact-shell">
     <header className="topbar">
-      <a className="brand" href="#top" aria-label="有空嗎首頁"><span className="brand-mark">空</span><span><b>有空嗎</b><small>貼上空檔，找共同時間</small></span></a>
-      <div className="top-actions">
-        <span className="local-note"><span className="status-dot" />本機保存</span>
-        <button className="button quiet" onClick={() => { setShowHistory(!showHistory); void listEvents().then(setEvents); }}><CalendarDays size={17} />統計紀錄</button>
-        <button className="button primary" onClick={async () => { const created = newEvent(); await saveEvent(created); const found = await listEvents(); setEvents(found); setEvent(created); setReferenceDate(''); setManualDate(created.startDate); setReviewIssues([]); setTranscript(''); }}><Plus size={17} />新增統計</button>
-      </div>
+      <a className="brand" href="#top" aria-label="有空嗎首頁"><span className="brand-mark">空</span><span><b>有空嗎</b><small>貼上回覆，找共同時段</small></span></a>
+      <span className="local-note"><span className="status-dot" />資料只存在本機</span>
     </header>
-    {showHistory && <section className="history panel"><div className="section-head"><div><p className="eyebrow">本機統計</p><h2>統計紀錄</h2></div><button className="icon-button" aria-label="關閉統計紀錄" onClick={() => setShowHistory(false)}>×</button></div>{events.map((saved) => <div className="history-row" key={saved.id}><button className="text-button" onClick={() => { setEvent(saved); setReferenceDate(''); setManualDate(saved.startDate); setTranscript(''); setReviewIssues([]); setShowHistory(false); }}>{saved.title}<small>{saved.startDate} – {saved.endDate}</small></button><button className="icon-button danger" aria-label={`刪除 ${saved.title}`} onClick={async () => { await deleteEvent(saved.id); const found = await listEvents(); setEvents(found); if (saved.id === event.id) setEvent(found[0] ?? newEvent()); }}> <Trash2 size={16} /></button></div>)}</section>}
-    <section className="hero" id="top"><div><p className="eyebrow">多人空檔統計</p><h1><span className="sr-only">有空嗎 </span>貼上大家的空檔，<br className="desktop-break" />找出共同時段。</h1><p className="hero-copy">貼上聊天回覆或表格文字；日期範圍會從內容辨識。模糊時段先校對，再計入共同結果。</p></div><div className="hero-card"><div className="hero-card-top"><span className="calendar-icon"><CalendarDays size={20} /></span><span>統計日期</span></div><strong>{event.participants.length ? <>{event.startDate} <i>→</i> {event.endDate}</> : '從貼上的內容辨識'}</strong><span className="hero-card-bottom">資料只存於這部裝置</span></div></section>
-    <div className="layout">
-      <section className="panel replies-panel">
-        <div className="section-head"><div><p className="eyebrow">直接開始</p><h2>貼上大家的空檔</h2></div></div>
-        <p className="muted">可直接貼上群組聊天紀錄；日期範圍可寫在第一行，也可由回覆中的明確日期推算。</p>
-        <aside className="quick-instructions" aria-labelledby="quick-instructions-title">
-          <h3 id="quick-instructions-title">使用方式</h3>
-          <ol>
-            <li><b>貼上每人空檔</b><span>每人一行寫姓名和日期時段，例如：小林：12/21 下午2點到5點有空。</span></li>
-            <li><b>標明日期範圍</b><span>第一行可寫「統計範圍：12/21～12/31」；省略時，請在回覆中寫明日期。</span></li>
-            <li><b>查看共同時段</b><span>按下「找出共同空檔」；模糊或有歧義的內容先校對，確認後才會計入。</span></li>
-          </ol>
-        </aside>
-        <label className="field">大家的空檔回覆<textarea aria-label="大家的空檔回覆" rows={7} placeholder={'統計範圍：12/21～12/31\n小林：12/21 下午2點到5點有空\n阿明：12/21 下午3點到6點可以'} value={transcript} onChange={(e) => setTranscript(e.target.value)} /></label>
-        <div className="quick-actions"><button className="button primary parse-button" onClick={parseReplies}><CalendarDays size={17} />找出共同空檔</button><div className="import-row"><div className="upload-buttons"><label className="button outline upload-label"><FileUp size={16} />匯入文字檔<input type="file" accept=".txt,text/plain" onChange={(e) => { const file = e.target.files?.[0]; if (file) void file.text().then(setTranscript); }} /></label><label className="button outline upload-label"><FileUp size={16} />匯入 CSV/TSV<input type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" onChange={(e) => importCsv(e.target.files?.[0])} /></label></div><span>也可匯入聊天紀錄或空檔表格</span></div></div>
-      </section>
 
-      <details className="panel setup-panel advanced-settings">
-        <summary className="advanced-summary">進階設定（選填）：日期範圍與候選時段條件</summary>
-        <div className="field-grid">
-          <label className="field full">統計名稱<input aria-label="統計名稱" value={event.title} onChange={(e) => update({ title: e.target.value })} /></label>
-          <label className="field">統計開始日期<input type="date" aria-label="統計開始日期" value={event.startDate} onChange={(e) => { update({ startDate: e.target.value }); setManualDate(e.target.value); }} /></label>
-          <label className="field">統計結束日期<input type="date" aria-label="統計結束日期" value={event.endDate} onChange={(e) => update({ endDate: e.target.value })} /></label>
-          <label className="field">候選時段長度（分鐘）<input type="number" min="5" max="1440" step="5" value={event.durationMinutes} onChange={(e) => update({ durationMinutes: Number(e.target.value) })} /></label>
-          <label className="field">候選時段間隔（分鐘）<input type="number" min="5" max="1440" step="5" value={event.stepMinutes} onChange={(e) => update({ stepMinutes: Number(e.target.value) })} /></label>
-          <label className="field">每日搜尋起始時間<input type="time" value={clockFromMinute(event.dayWindow.startMinute)} onChange={(e) => update({ dayWindow: { ...event.dayWindow, startMinute: parseClock(e.target.value) } })} /></label>
-          <label className="field">每日搜尋結束時間<input type="text" inputMode="numeric" placeholder="24:00 / 26:00" value={clockFromMinute(event.dayWindow.endMinute)} onChange={(e) => update({ dayWindow: { ...event.dayWindow, endMinute: parseClock(e.target.value) } })} /></label>
-          <label className="field full">顯示時區<input aria-label="顯示時區" value={event.timeZone} onChange={(e) => update({ timeZone: e.target.value })} /><small>使用 IANA 時區名稱，例如 Asia/Taipei。</small></label>
-          <label className="field full">相對日期的參考日<input type="date" value={referenceDate} onChange={(e) => setReferenceDate(e.target.value)} /><small>若回覆使用「明天」或「下週」等說法，可填入該則訊息的日期；不確定時留白並人工校對。</small></label>
-          <label className="check-field full"><input type="checkbox" checked={event.allowCrossMidnight} onChange={(e) => update({ allowCrossMidnight: e.target.checked })} />允許候選時段跨午夜</label>
+    <section className="hero compact-hero" id="top">
+      <div><p className="eyebrow">多人空檔統計</p><h1>找出大家都能完整參加的時段</h1>
+        <p className="hero-copy">先設定活動日期範圍與持續時長，再貼上大家的空檔回覆。系統會找出全員都能完整參加的時段。</p></div>
+    </section>
+
+    <section className="panel activity-panel" aria-labelledby="activity-settings-title">
+      <div className="section-head"><div><p className="eyebrow">第一步</p><h2 id="activity-settings-title">設定活動範圍與時長</h2></div></div>
+      <div className="constraint-grid">
+        <label className="field">活動開始日期<input type="date" aria-label="活動開始日期" value={event.startDate} onChange={(e) => { updateEvent({ startDate: e.target.value }); setSetupConfirmed(false); }} /></label>
+        <label className="field">活動結束日期<input type="date" aria-label="活動結束日期" value={event.endDate} onChange={(e) => { updateEvent({ endDate: e.target.value }); setSetupConfirmed(false); }} /></label>
+      </div>
+      <div className="duration-block">
+        <div className="duration-presets" role="group" aria-label="常用活動時長">
+          {[60, 120, 180].map((minutes) => <button className={`button outline ${totalDuration === minutes ? 'selected-preset' : ''}`} key={minutes} type="button" aria-pressed={totalDuration === minutes} onClick={() => setPreset(minutes)}>{minutes / 60} 小時</button>)}
         </div>
-      </details>
+        <div className="duration-custom">
+          <label className="field">活動時長（小時）<input type="number" min="0" max="24" step="1" aria-label="活動時長（小時）" value={durationHours} onChange={(e) => { setDurationHours(e.target.value); setSetupConfirmed(false); }} /></label>
+          <label className="field">活動時長（分鐘）<input type="number" min="0" max="59" step="1" aria-label="活動時長（分鐘）" value={durationMinutes} onChange={(e) => { setDurationMinutes(e.target.value); setSetupConfirmed(false); }} /></label>
+        </div>
+        {totalDuration === undefined && <p className="field-error" role="alert">活動時長須介於 5 分鐘至 24 小時。</p>}
+      </div>
+      <button className="button outline confirm-setup" type="button" disabled={!rangeValid || totalDuration === undefined} onClick={confirmSetup}>
+        {setupConfirmed ? <Check size={17} /> : <CalendarDays size={17} />}{setupConfirmed ? '日期範圍與活動時長已確認' : '確認日期範圍與活動時長'}
+      </button>
+      {!rangeValid && <p className="field-error" role="alert">請選擇有效的日期範圍，結束日期不可早於開始日期。</p>}
+    </section>
 
-      <section className="panel people-panel">
-        <div className="section-head"><div><p className="eyebrow">整理結果</p><h2>校對成員空檔</h2></div><div className="section-actions"><button className="button mini outline" onClick={() => update({ participants: [...currentEvent.participants, { id: crypto.randomUUID(), name: `成員 ${currentEvent.participants.length + 1}`, required: false, availability: [] }] })}><Plus size={14} />新增成員</button></div></div>
-        {event.participants.length === 0 ? <div className="empty-state"><Users size={24} /><p>貼上並計算後，辨識出的成員與空檔會列在這裡。</p></div> : <div className="participant-list">{event.participants.map((person) => <article className="participant-card" key={person.id}>
-          <div className="participant-heading"><label className="field name-field">姓名<input value={person.name} onChange={(e) => updateParticipant(person.id, { name: e.target.value })} /></label><label className="check-field required-check"><input type="checkbox" checked={event.requiredParticipantIds.includes(person.id)} onChange={(e) => { const required = e.target.checked; update({ participants: currentEvent.participants.map((item) => item.id === person.id ? { ...item, required } : item), requiredParticipantIds: required ? [...currentEvent.requiredParticipantIds, person.id] : currentEvent.requiredParticipantIds.filter((id) => id !== person.id) }); }} />計入共同空檔</label><button className="icon-button danger" aria-label={`移除 ${person.name}`} onClick={() => update({ participants: event.participants.filter((item) => item.id !== person.id), requiredParticipantIds: event.requiredParticipantIds.filter((id) => id !== person.id) })}><Trash2 size={16} /></button></div>
-          {person.availability.length === 0 ? <p className="muted small">沒有已確認有空的時段；可手動補上，或先檢查待確認內容。</p> : <ul className="interval-list">{person.availability.map((interval, index) => <li key={`${interval.source}-${index}`} className={interval.confirmed && interval.status === 'available' ? 'confirmed' : 'needs-review'}>
-            <div><strong>{dateTimeLabel(interval.start, event.timeZone)} – {clockValue(interval.end, event.timeZone)}</strong><small>{interval.status === 'unavailable' ? '不方便' : interval.status === 'possible' ? '可能有空' : interval.confirmed ? '確認有空' : '待確認'} · {interval.source.replace(/^reply:[^:]+:/, '')}</small></div>
-            {interval.status !== 'unavailable' && (!interval.confirmed || interval.status === 'possible') && <button className="button mini outline" onClick={() => confirmInterval(person, index)}><Check size={14} />確認為有空</button>}
-            <button className="icon-button danger" aria-label="刪除此時段" onClick={() => updateParticipant(person.id, { availability: person.availability.filter((_, current) => current !== index) })}><Trash2 size={15} /></button>
-          </li>)}</ul>}
-        </article>)}</div>}
-        <form className="manual-form" onSubmit={addManualInterval}><h3>手動補上或修正空檔</h3><div className="manual-grid"><label className="field">成員<select aria-label="成員" value={manualParticipant} onChange={(e) => setManualParticipant(e.target.value)}><option value="">選擇成員</option>{event.participants.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label className="field">日期<input type="date" value={manualDate} onChange={(e) => setManualDate(e.target.value)} /></label><label className="field">開始<input type="time" value={manualStart} onChange={(e) => setManualStart(e.target.value)} /></label><label className="field">結束<input type="time" value={manualEnd} onChange={(e) => setManualEnd(e.target.value)} /></label><button className="button outline" type="submit"><Plus size={16} />新增確認有空時段</button></div></form>
-      </section>
+    <section className="panel replies-panel compact-replies">
+      <div className="section-head"><div><p className="eyebrow">第二步</p><h2>貼上大家的空檔回覆</h2></div>
+        <button className="button mini outline" type="button" onClick={() => setTranscript(`小林：${event.startDate} 下午2點到6點有空\n阿明：${event.startDate} 下午3點到7點可以`)}>填入範例</button>
+      </div>
+      <p className="muted">每人一行寫姓名與空檔，也可直接貼上聊天紀錄。日期可用「12/21」或「12月21日」，時間請盡量寫明起訖。</p>
+      <aside className="quick-instructions" aria-labelledby="quick-instructions-title">
+        <h3 id="quick-instructions-title">使用方式</h3>
+        <ol>
+          <li><b>設定活動日期與時長</b><span>選擇開始、結束日期，並確認活動需要持續多久。</span></li>
+          <li><b>貼上每個人的回覆</b><span>建議保留姓名；可直接貼聊天紀錄或逐人整理的文字。</span></li>
+          <li><b>確認少數不確定內容</b><span>只有確切且全員完整有空的時段會列入結果。</span></li>
+        </ol>
+      </aside>
+      <label className="field">大家的空檔回覆<textarea aria-label="大家的空檔回覆" rows={7} placeholder={'小林：12/21 下午2點到5點有空\n阿明：12/21 下午3點到6點可以'} value={transcript} onChange={(e) => setTranscript(e.target.value)} /></label>
+      <div className="quick-actions compact-actions">
+        <button className="button primary parse-button" type="button" disabled={!validForAnalysis} onClick={parseReplies}><CalendarDays size={17} />找出符合時長的共同時段</button>
+        {!setupConfirmed && <span className="muted small">先確認活動日期範圍與持續時長。</span>}
+      </div>
+    </section>
 
-      <section className="results-section">
-        <div className="results-heading"><div><p className="eyebrow">精確重疊區間</p><h2>{commonHeading}</h2><p className="muted">只計入已確認有空的時段；「可能」、模糊內容或未回覆不會算成有空。</p></div><span className="result-count">{event.participants.length ? `${commonRequiredCount} 位納入成員 · ${commonIntervals.length} 段共同空檔` : '等待貼上空檔'}</span></div>
-        {event.participants.length === 0 ? <div className="result-empty"><CalendarDays /><span>貼上並校對大家的空檔後，這裡會列出所有納入計算的成員都確認有空的完整時段。</span></div> : commonIntervals.length === 0 ? <div className="result-empty">目前找不到所有納入計算的成員都已確認有空的時段。請先校對待確認內容，再檢查統計日期範圍。</div> : <div className="common-interval-list">{commonIntervals.map((interval) => <article className="common-interval" key={`${interval.start}-${interval.end}`}><strong>{dateTimeLabel(interval.start, event.timeZone)}</strong><span>–</span><strong>{DateTime.fromMillis(interval.end, { zone: event.timeZone }).toISODate() === DateTime.fromMillis(interval.start, { zone: event.timeZone }).toISODate() ? clockValue(interval.end, event.timeZone) : dateTimeLabel(interval.end, event.timeZone)}</strong><small>{commonAttendanceLabel}</small></article>)}</div>}
-        <div className="candidate-heading"><div><h3>符合指定長度的候選時段</h3><p className="muted">{event.participants.length ? '依進階設定的時段長度與每日範圍，整理出可安排的候選時間。' : '貼上空檔後，可依進階設定的時長整理出可安排的候選時間。'}</p></div><span className="result-count">{event.participants.length ? `${slots.length} 個候選時段` : '貼上回覆後計算'}</span></div>
-        {event.participants.length > 0 && (topSlots.length === 0 ? <div className="result-empty">目前沒有符合指定長度的候選時段；可在進階設定調整時長或每日搜尋範圍。</div> : <div className="slot-grid">{topSlots.map((slot, index) => <article className={`slot-card ${slot.requiredPresent ? 'recommended' : ''}`} key={`${slot.start}-${slot.end}`}>
-          <div className="slot-top"><span className="rank">{String(index + 1).padStart(2, '0')}</span>{event.requiredParticipantIds.length > 0 && slot.requiredPresent && <span className="best-tag">所有納入成員都有空</span>}</div>
-          <strong className="slot-date">{dateTimeLabel(slot.start, event.timeZone)}</strong><div className="slot-time">{clockValue(slot.start, event.timeZone)} <span>–</span> {DateTime.fromMillis(slot.end, { zone: event.timeZone }).toISODate() === DateTime.fromMillis(slot.start, { zone: event.timeZone }).toISODate() ? clockValue(slot.end, event.timeZone) : dateTimeLabel(slot.end, event.timeZone)}</div>
-          <div className="attendance"><b>{slot.attendingIds.length}/{event.participants.length}</b><span>確定有空</span>{slot.possibleIds.length > 0 && <small>另有 {slot.possibleIds.length} 人待確認</small>}</div>
-          <p className="attendee-names">{slot.attendingIds.map((id) => event.participants.find((p) => p.id === id)?.name).filter(Boolean).join('、') || '尚無成員確認有空'}</p>
-          <div className="slot-actions"><button className="button mini outline" onClick={() => exportIcs(slot)}>加入行事曆</button><button className="icon-button" aria-label="匯出時段圖片" onClick={() => exportImage(slot)}><Download size={16} /></button></div>
-        </article>)}</div>)}
-        {event.participants.length > 0 && eventDays(event).length > 0 && <div className="heatmap-wrap"><div className="heatmap-caption"><b>有空人數分布</b><span>每格顯示該小時內，符合指定長度的時段中最多有幾位成員確認有空</span></div><div className="heatmap-scroll"><table className="heatmap"><thead><tr><th>開始時間</th>{eventDays(event).map((date) => <th key={date}>{DateTime.fromISO(date, { zone: 'UTC' }).toFormat('M/d')}</th>)}</tr></thead><tbody>{heatHours.map((minute) => <tr key={minute}><th>{clockFromMinute(minute)}</th>{eventDays(event).map((date) => {
-          const slot = bestSlotInHour(date, minute);
-          const count = slot?.attendingIds.length ?? 0;
-          const level = event.participants.length ? Math.min(4, Math.floor((count / event.participants.length) * 4)) : 0;
-          return <td key={date}><span className={`heat-cell heat-${level}`} title={slot ? `${dateTimeLabel(slot.start, event.timeZone)}：${count}/${event.participants.length} 位成員確認有空${slot.possibleIds.length ? `，${slot.possibleIds.length} 位待確認` : ''}` : '沒有符合指定長度的時段'}>{slot ? `${count}/${event.participants.length}` : '—'}{slot?.possibleIds.length ? <small>+{slot.possibleIds.length}?</small> : null}</span></td>;
-        })}</tr>)}</tbody></table></div><div className="heatmap-legend"><span>人數較少</span>{[0,1,2,3,4].map((level) => <i key={level} className={`heat-cell heat-${level}`} />)}<span>已確認有空的人數較多</span></div></div>}
-        <div className="export-actions"><button className="button outline" onClick={() => saveFile('有空嗎-共同空檔.txt', [`${commonHeading}`, `統計範圍：${event.startDate}～${event.endDate}`, ...commonIntervals.map((interval) => `${dateTimeLabel(interval.start, event.timeZone)} – ${DateTime.fromMillis(interval.end, { zone: event.timeZone }).toISODate() === DateTime.fromMillis(interval.start, { zone: event.timeZone }).toISODate() ? clockValue(interval.end, event.timeZone) : dateTimeLabel(interval.end, event.timeZone)} (${commonAttendanceLabel})`)].join('\n'), 'text/plain;charset=utf-8')}><ClipboardCopy size={16} />匯出共同空檔文字</button><button className="button outline" onClick={() => saveFile('有空嗎-推薦時段.txt', buildPlainText({ title: event.title, startDate: event.startDate, endDate: event.endDate, durationMinutes: event.durationMinutes, timeZone: event.timeZone, participants: event.participants, includeNames: true, slots }), 'text/plain;charset=utf-8')}><ClipboardCopy size={16} />匯出候選時段文字</button><button className="button outline" onClick={() => saveFile('有空嗎-推薦時段.csv', buildCsv(slots, event.participants, event.timeZone), 'text/csv;charset=utf-8')}><Download size={16} />匯出候選 CSV</button><button className="button outline" onClick={() => saveFile('有空嗎-本機備份.json', createBackup(events), 'application/json')}><Download size={16} />下載統計備份</button><label className="button outline upload-label"><FileUp size={16} />還原統計備份<input type="file" accept="application/json,.json" onChange={(e) => void restoreBackup(e.target.files?.[0])} /></label></div>
-      </section>
-    </div>
-    {reviewIssues.length > 0 && <section className="review-panel panel"><div className="section-head"><div><p className="eyebrow">人工校對</p><h2>待確認內容 · {reviewIssues.length} 則</h2></div><button className="icon-button" aria-label="清除校對提醒" onClick={() => setReviewIssues([])}>×</button></div><ul>{reviewIssues.map((issue, index) => <li key={`${issue.code}-${index}`}><b>{issue.message}</b><small>原文：{issue.source}</small></li>)}</ul></section>}
-    <footer className="page-footer"><span>{notice}</span><span>離線可用 · 免登入 · 回覆不會上傳 <button className="text-button clear-data" onClick={async () => { if (!window.confirm('確定清除此裝置儲存的所有統計、貼上文字和校對結果？此動作無法復原。')) return; await clearAllEvents(); setEvents([]); setEvent(null); setHasCleared(true); setNotice('本機統計資料已清除。'); }}>清除本機資料</button></span><span className="creator-signature"><span>茶茶茶Bass</span><a className="creator-social-link" href="https://space.bilibili.com/324972877" target="_blank" rel="noopener noreferrer" aria-label="茶茶茶Bass 的 Bilibili 主頁" title="Bilibili"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4.5 10.5 7M16 4.5 13.5 7M6 8h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z" fill="currentColor"/><path d="M9 12v3m6-3v3" stroke="white" strokeWidth="1.7" strokeLinecap="round"/></svg></a><a className="creator-social-link" href="https://www.youtube.com/@TeaaaBass" target="_blank" rel="noopener noreferrer" aria-label="茶茶茶Bass 的 YouTube 主頁" title="YouTube"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.6 3.6 12 3.6 12 3.6s-7.6 0-9.4.5A3 3 0 0 0 .5 6.2C0 8 0 12 0 12s0 4 .5 5.8a3 3 0 0 0 2.1 2.1c1.8.5 9.4.5 9.4.5s7.6 0 9.4-.5a3 3 0 0 0 2.1-2.1c.5-1.8.5-5.8.5-5.8s0-4-.5-5.8Z" fill="currentColor"/><path d="m9.6 15.5 6.3-3.5-6.3-3.5v7Z" fill="white"/></svg></a></span></footer>
-    <span className="sr-only">已整理 {totalMessages} 則訊息</span>
+    {hasAnalyzed && <section className="analysis-results" aria-live="polite">
+      {stale ? <div className="panel stale-banner" role="status">內容或活動條件已變更，請重新分析；舊結果的複製與匯出已停用。</div> : <>
+        <details className="panel member-summary"><summary>已辨識 {event.participants.length} 位成員</summary><ul>{event.participants.map((person) => <li key={person.id}>{person.name}</li>)}</ul></details>
+        {questions.length > 0 && <section className="panel review-panel"><div className="section-head"><div><p className="eyebrow">人工校對</p><h2>待確認內容 · {questions.length} 則</h2></div></div>
+          <ul>{questions.map((question) => <li key={question.sourceMessageId} className="clarification-card">
+            <b>{question.message}</b>
+            <small>原文：{question.sourceText}</small>
+            {question.dateScope.length > 0 && <p className="clarification-dates">已識別日期：{question.dateScope.map((date) => DateTime.fromISO(date, { zone: 'UTC' }).toFormat('M/d')).join('、')}</p>}
+            {(question.unresolvedFields.includes('startTime') || question.unresolvedFields.includes('endTime')) && question.dateScope.length > 0 && question.participantId
+              ? <div className="clarification-fields">
+                <label className="field">確認開始時間<input type="time" aria-label="確認開始時間" value={questionTimes[question.sourceMessageId]?.start ?? ''} onChange={(e) => setQuestionTimes((current) => ({ ...current, [question.sourceMessageId]: { start: e.target.value, end: current[question.sourceMessageId]?.end ?? '' } }))} /></label>
+                <label className="field">確認結束時間<input type="time" aria-label="確認結束時間" value={questionTimes[question.sourceMessageId]?.end ?? ''} onChange={(e) => setQuestionTimes((current) => ({ ...current, [question.sourceMessageId]: { start: current[question.sourceMessageId]?.start ?? '', end: e.target.value } }))} /></label>
+                <button className="button mini outline" type="button" onClick={() => confirmQuestion(question)}>確認此時段</button>
+              </div>
+              : <p className="muted small">請在原文補上明確日期與時段後重新分析；系統不會代替你猜測。</p>}
+          </li>)}</ul>
+        </section>}
+        <section className="panel matching-results">
+          <div className="section-head"><div><p className="eyebrow">完整符合</p><h2>全員共同空檔</h2></div><span className="result-count">活動時長 {totalDuration ? formatDuration(totalDuration) : '未設定'}</span></div>
+          {matchingWindows.length > 0 ? <>
+            <div className="common-interval-list">{matchingWindows.map((window) => <article className="common-interval matching-window" key={`${window.start}-${window.end}`}>
+              <strong>{dateTimeLabel(window.start, event.timeZone)}</strong><strong>{timeLabel(window.start, event.timeZone)}–{timeLabel(window.end, event.timeZone)}</strong>
+              <small>活動需 {formatDuration(totalDuration!)}，可開始時間 {timeLabel(window.legalStartBounds.earliest, event.timeZone)}–{timeLabel(window.legalStartBounds.latest, event.timeZone)}</small>
+            </article>)}</div>
+            <p className="muted result-participant-count">{event.participants.length}/{event.participants.length} 位已辨識成員全程有空</p>
+            <button className="button primary copy-results" type="button" disabled={!matchingWindows.length || stale} onClick={() => void copyResults()}><ClipboardCopy size={17} />複製結果</button>
+          </> : <div className="result-empty">{questions.length ? '尚有內容待確認，確認後才會更新共同時段。' : '確認後目前沒有足夠長的全員共同空檔。'}</div>}
+        </section>
+      </>}
+    </section>}
+
+    <details className="panel more-tools">
+      <summary>更多：成員校對、匯入、匯出與備份</summary>
+      <div className="more-content">
+        <label className="field">統計名稱<input aria-label="統計名稱" value={event.title} onChange={(e) => updateEvent({ title: e.target.value })} /></label>
+        <div className="more-row">
+          <label className="button outline upload-label"><FileUp size={16} />匯入 CSV/TSV<input type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" onChange={(e) => void importCsv(e.target.files?.[0])} /></label>
+          <label className="button outline upload-label"><Download size={16} />還原統計備份<input type="file" accept="application/json,.json" onChange={(e) => void restoreBackup(e.target.files?.[0])} /></label>
+          <button className="button outline" type="button" disabled={!matchingWindows.length || stale} onClick={downloadMatchingText}>下載共同時段文字</button>
+          <button className="button outline" type="button" disabled={!matchingWindows.length || stale} onClick={downloadMatchingCsv}>下載完全符合時段 CSV</button>
+          <button className="button outline" type="button" disabled={!matchingWindows.length || stale} onClick={downloadFirstCalendar}>下載第一個符合時段行事曆</button>
+          <button className="button outline" type="button" onClick={() => saveFile('有空嗎-本機備份.json', createBackup([...events.filter((saved) => saved.id !== event.id), event]), 'application/json')}><Download size={16} />下載本機備份</button>
+        </div>
+        {hasAnalyzed && <details className="more-section"><summary>成員空檔與手動修正</summary>
+          <div className="participant-list">{event.participants.map((person) => <article className="participant-card" key={person.id}>
+            <div className="participant-heading"><label className="field name-field">姓名<input value={person.name} onChange={(e) => updateEvent({ participants: event.participants.map((item) => item.id === person.id ? { ...item, name: e.target.value } : item) })} /></label><button className="icon-button danger" aria-label={`移除 ${person.name}`} onClick={() => updateEvent({ participants: event.participants.filter((item) => item.id !== person.id), requiredParticipantIds: event.requiredParticipantIds.filter((id) => id !== person.id) })}><Trash2 size={16} /></button></div>
+            <ul className="interval-list">{person.availability.map((interval, index) => <li key={`${interval.source}-${index}`} className={interval.confirmed && interval.status === 'available' ? 'confirmed' : 'needs-review'}>
+              <div><strong>{dateTimeLabel(interval.start, event.timeZone)} {timeLabel(interval.start, event.timeZone)}–{timeLabel(interval.end, event.timeZone)}</strong><small>{interval.status === 'unavailable' ? '不方便' : interval.status === 'possible' ? '可能有空' : interval.confirmed ? '確認有空' : '待確認'}</small></div>
+              {interval.status !== 'unavailable' && (!interval.confirmed || interval.status === 'possible') && <button className="button mini outline" onClick={() => updateEvent({ participants: event.participants.map((item) => item.id === person.id ? { ...item, availability: item.availability.map((entry, current) => current === index ? { ...entry, status: 'available', confirmed: true } : entry) } : item) })}><Check size={14} />確認為有空</button>}
+              <button className="icon-button danger" aria-label="刪除此時段" onClick={() => updateEvent({ participants: event.participants.map((item) => item.id === person.id ? { ...item, availability: item.availability.filter((_, current) => current !== index) } : item) })}><Trash2 size={15} /></button>
+            </li>)}</ul>
+          </article>)}</div>
+          <button className="button outline manual-add-participant" type="button" onClick={addManualParticipant}><Plus size={16} />新增成員</button>
+          <form className="manual-form" onSubmit={addManualInterval}><h3>手動新增確認空檔</h3><div className="manual-grid">
+            <label className="field">成員<select name="participant" aria-label="成員" defaultValue=""><option value="">選擇成員</option>{event.participants.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
+            <label className="field">日期<input name="date" type="date" defaultValue={event.startDate} /></label>
+            <label className="field">開始<input name="start" type="time" defaultValue="09:00" /></label>
+            <label className="field">結束<input name="end" type="time" defaultValue="10:00" /></label>
+            <button className="button outline" type="submit"><Plus size={16} />新增空檔</button>
+          </div></form>
+        </details>}
+        <details className="more-section"><summary>時區與每日搜尋範圍</summary><div className="field-grid">
+          <label className="field">顯示時區<input aria-label="顯示時區" value={event.timeZone} onChange={(e) => { updateEvent({ timeZone: e.target.value }); setSetupConfirmed(false); }} /><small>例如 Asia/Taipei。</small></label>
+          <label className="field">每日開始時間<input type="time" aria-label="每日開始時間" value={clockFromMinute(event.dayWindow.startMinute)} onChange={(e) => { const minute = parseClock(e.target.value); if (minute !== undefined) updateEvent({ dayWindow: { ...event.dayWindow, startMinute: minute } }); setSetupConfirmed(false); }} /></label>
+          <label className="field">每日結束時間<input type="time" aria-label="每日結束時間" value={clockFromMinute(event.dayWindow.endMinute)} onChange={(e) => { const minute = parseClock(e.target.value); if (minute !== undefined) updateEvent({ dayWindow: { ...event.dayWindow, endMinute: minute } }); setSetupConfirmed(false); }} /></label>
+          <label className="field">相對日期參考日<input type="date" aria-label="相對日期參考日" value={referenceDate} onChange={(e) => { setReferenceDate(e.target.value); setSetupConfirmed(false); }} /></label>
+          <label className="check-field"><input type="checkbox" checked={event.allowCrossMidnight} onChange={(e) => { updateEvent({ allowCrossMidnight: e.target.checked }); setSetupConfirmed(false); }} />允許時段跨午夜</label>
+        </div></details>
+        {reviewIssues.length > 0 && <details className="more-section"><summary>解析細節與提醒（{reviewIssues.length}）</summary><ul className="review-details">{reviewIssues.map((issue, index) => <li key={`${issue.code}-${index}`}><b>{issue.message}</b><small>原文：{issue.source}</small></li>)}</ul></details>}
+        <div className="more-row">
+          <button className="button outline" type="button" onClick={() => setHistoryOpen(!historyOpen)}><CalendarDays size={16} />統計紀錄</button>
+          <button className="button outline" type="button" onClick={async () => { const created = newEvent(); await saveEvent(created); const found = await listEvents(); setEvents(found); setEvent(created); setTranscript(''); setQuestions([]); setReviewIssues([]); setHasAnalyzed(false); setAnalysisSnapshot(''); setSetupConfirmed(false); setDurationHours('2'); setDurationMinutes('0'); setHistoryOpen(false); }}>新增統計</button>
+          <button className="text-button clear-data" type="button" onClick={async () => { if (!window.confirm('確定清除此裝置儲存的所有統計、貼上文字和校對結果？此動作無法復原。')) return; await clearAllEvents(); setEvents([]); setEvent(null); setHasCleared(true); }}>清除本機資料</button>
+        </div>
+        {historyOpen && <div className="history-list">{events.map((saved) => <div className="history-row" key={saved.id}><button className="text-button" onClick={() => { setEvent(saved); const text = saved.messages.map((message) => { const name = saved.participants.find((person) => person.id === message.participantId)?.name; return name ? `${name}：${message.rawText}` : message.rawText; }).join('\n'); setTranscript(text); setDurationHours(String(Math.floor(saved.durationMinutes / 60))); setDurationMinutes(String(saved.durationMinutes % 60)); setQuestions(buildQuestions(saved.messages, saved.participants)); setHasAnalyzed(saved.messages.length > 0); setSetupConfirmed(saved.messages.length > 0); setAnalysisSnapshot(inputKey(saved, saved.durationMinutes, text)); setHistoryOpen(false); }}>{saved.startDate}～{saved.endDate}<small>{saved.participants.length} 位成員</small></button><button className="icon-button danger" aria-label="刪除這份統計" onClick={async () => { await deleteEvent(saved.id); const found = await listEvents(); setEvents(found); if (event.id === saved.id) setEvent(found[0] ?? null); }}><Trash2 size={15} /></button></div>)}</div>}
+      </div>
+    </details>
+
+    <footer className="page-footer compact-footer"><span>{notice}</span><span>離線可用 · 免登入 · 回覆不會上傳</span><span className="creator-signature"><span>茶茶茶Bass</span><a className="creator-social-link" href="https://space.bilibili.com/324972877" target="_blank" rel="noopener noreferrer" aria-label="茶茶茶Bass 的 Bilibili 主頁" title="Bilibili"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4.5 10.5 7M16 4.5 13.5 7M6 8h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z" fill="currentColor"/><path d="M9 12v3m6-3v3" stroke="white" strokeWidth="1.7" strokeLinecap="round"/></svg></a><a className="creator-social-link" href="https://www.youtube.com/@TeaaaBass" target="_blank" rel="noopener noreferrer" aria-label="茶茶茶Bass 的 YouTube 主頁" title="YouTube"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.6 3.6 12 3.6 12 3.6s-7.6 0-9.4.5A3 3 0 0 0 .5 6.2C0 8 0 12 0 12s0 4 .5 5.8a3 3 0 0 0 2.1 2.1c1.8.5 9.4.5 9.4.5s7.6 0 9.4-.5a3 3 0 0 0 2.1-2.1c.5-1.8.5-5.8.5-5.8s0-4-.5-5.8Z" fill="currentColor"/><path d="m9.6 15.5 6.3-3.5-6.3-3.5v7Z" fill="white"/></svg></a></span></footer>
   </main>;
 }
 
-function clockFromMinute(minute: number) {
+function parseClock(value: string): number | undefined {
+  const match = /^(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return undefined;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  return hour <= 23 && minute <= 59 ? hour * 60 + minute : undefined;
+}
+
+function clockFromMinute(minute: number): string {
   return `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
 }
-function parseClock(value: string) { const [hour = 0, minute = 0] = value.split(':').map(Number); return hour * 60 + minute; }
+
+function makeLocalTime(date: string, time: string, timeZone: string): number | undefined {
+  const minute = parseClock(time);
+  if (!date || minute === undefined) return undefined;
+  const local = DateTime.fromISO(date, { zone: timeZone }).startOf('day').plus({ minutes: minute });
+  return local.isValid && local.getPossibleOffsets().length === 1 ? local.toMillis() : undefined;
+}
+
+function formatDuration(minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  if (!hours) return `${remainder} 分鐘`;
+  return remainder ? `${hours} 小時 ${remainder} 分鐘` : `${hours} 小時`;
+}
 
 export default App;
