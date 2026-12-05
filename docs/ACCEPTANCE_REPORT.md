@@ -13,14 +13,14 @@
 | 區間屬性測試 | 通過，100 組隨機輸入 | `tests/availability.test.ts` |
 | 50 人 × 31 日效能門檻 | 通過，低於 500ms | `tests/performance.test.ts` |
 | 正式 Vite 建置 | 通過 | `npm run build`（Playwright 前置建置亦通過） |
-| Playwright 桌面與手機流程 | 通過，14 項（7 個流程 × 2 個瀏覽器設定） | `npm run test:e2e` |
+| Playwright 桌面與手機流程 | 通過，16 項（8 個流程 × 2 個瀏覽器設定） | `npm run test:e2e` |
 | 手機 390px 寬度 | 通過，沒有頁面水平溢位 | Playwright 手機版檢查 |
 | 首次載入後離線重新載入 | 通過，正式預覽版桌面與手機設定皆通過 | Playwright Service Worker cache 檢查 |
 | 依賴安全公告 | 通過，0 項 | `npm audit --json` |
 | 鎖定依賴授權資訊 | 通過，105 個套件、0 個缺少授權 metadata | `npm run licenses`、`THIRD_PARTY_NOTICES.md` |
-| GitHub Actions 建置與 Pages 部署 | 通過 | [工作流程執行](https://github.com/teafreality-hub/youkongma/actions/runs/47556464006)；公開頁面 HTTP 200 |
+| GitHub Actions 建置與 Pages 部署 | 通過 | [GitHub Actions](https://github.com/teafreality-hub/youkongma/actions)；公開根網址 HTTP 200，已確認新版署名 |
 
-正式建置輸出 JavaScript 599.47 kB（gzip 186.26 kB）、CSS 14.27 kB（gzip 3.84 kB）、HTML 0.72 kB（gzip 0.47 kB）。總 gzip 約 190.57 kB，低於 300 kB 的初始資源目標。Vite 仍對大於 500 kB 的未壓縮 JavaScript chunk 發出提示；gzip 後大小符合目標。
+正式建置輸出 JavaScript 600.35 kB（gzip 186.45 kB）、CSS 14.43 kB（gzip 3.89 kB）、HTML 0.79 kB（gzip 0.53 kB）。總 gzip 約 190.87 kB，低於 300 kB 的初始資源目標。Vite 仍對大於 500 kB 的未壓縮 JavaScript chunk 發出提示；gzip 後大小符合目標。
 
 ## 實際驗收流程
 
@@ -35,7 +35,7 @@
 - 在正式 Service Worker 控制頁面後斷網並重新載入，確認介面、腳本和樣式仍能顯示。
 - 以 390px 手機版檢查頁面沒有水平捲動溢位。
 
-本次快速貼上介面、貼上區上方的三步操作說明及日期範圍變更已於本機測試和正式建置通過，並已推送至公開儲存庫。GitHub Actions 執行 `47569233088` 的建置與 Pages artifact 上傳成功，但 `Deploy site` 步驟回報「Deployment failed, try again later.」。截至本報告更新時，公開網址仍顯示舊版；新版的公開驗收待後續部署成功後補記。
+本次確認的頁面文字已統一為「貼上大家的空檔 → 校對 → 找共同時段」，並在頁尾加入「茶茶茶Bass」YouTube 頻道連結。Service Worker 快取升至 v4，線上載入會重新驗證網頁快取。本機桌面與手機流程、離線快取、單元測試及正式建置均通過；推送提交 `3ff861e` 後，公開根網址已直接載入新版，無須加版本參數，且頁尾頻道連結指向 `https://www.youtube.com/@TeaaaBass`。
 
 ## 解析測試的解讀
 
@@ -52,7 +52,7 @@
 - 已加入 `.github/workflows/deploy.yml`，在推送到 `main` 時使用 GitHub Actions 建置並發布 `dist/`。
 - 已加入 GitHub Pages 子路徑 base 自動偵測。以 `GITHUB_REPOSITORY=sample-owner/youkongma` 的模擬環境建置，確認 HTML 使用 `/youkongma/` 資源路徑，Service Worker 檔案存在。
 - 移除 GitHub Actions 環境變數後再建置，確認一般根目錄部署仍使用 `/` 路徑。
-- 兩種 `npm run build` 均通過。2026-12-06 已將 49 個原始碼與文件檔推送至公開儲存庫 [`teafreality-hub/youkongma`](https://github.com/teafreality-hub/youkongma)，提交 `504b1c6186a12244328de9d3a02fcda635fbe934`。GitHub Actions 執行成功，實際網址 <https://teafreality-hub.github.io/youkongma/> 回傳 HTTP 200，頁面標題為「有空嗎｜多人空檔整理」。尚未以實體 iOS/Android 裝置驗收安裝與離線恢復。
+- 兩種 `npm run build` 均通過。提交 `3ff861e` 已推送至公開儲存庫 [`teafreality-hub/youkongma`](https://github.com/teafreality-hub/youkongma)。GitHub Pages 已更新，實際網址 <https://teafreality-hub.github.io/youkongma/> 回傳新版頁面；桌面瀏覽器確認頁尾連結存在且指向茶茶茶Bass 頻道。尚未以實體 iOS/Android 裝置驗收安裝與離線恢復。
 
 ## 已知限制
 
