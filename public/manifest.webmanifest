@@ -1,0 +1,13 @@
+{
+  "name": "有空嗎｜多人空檔整理",
+  "short_name": "有空嗎",
+  "description": "在本機整理大家的空檔，找出適合約活動的時間。",
+  "lang": "zh-TW",
+  "theme_color": "#f7f4ed",
+  "background_color": "#f7f4ed",
+  "display": "standalone",
+  "start_url": "./",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
