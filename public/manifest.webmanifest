@@ -1,7 +1,7 @@
 {
-  "name": "有空嗎｜多人空檔整理",
+  "name": "有空嗎｜貼上空檔找共同時間",
   "short_name": "有空嗎",
-  "description": "在本機整理大家的空檔，找出適合約活動的時間。",
+  "description": "貼上多人空檔文字，找出大家共同有空的時段；不確定的內容需人工校對。資料只儲存在本機。",
   "lang": "zh-TW",
   "theme_color": "#f7f4ed",
   "background_color": "#f7f4ed",

@@ -60,7 +60,7 @@ function datesFromMonthDay(month: number, day: number, explicitYear: number | un
     if (date >= start && date <= end) found.push(date.toISODate()!);
   }
   if (invalid) addIssue(issues, 'invalid-date', '這個日期不存在，請修正後再採用。', source, 'error');
-  if (found.length === 0 && !invalid) addIssue(issues, 'date-outside-range', '日期不在活動設定的範圍內。', source);
+  if (found.length === 0 && !invalid) addIssue(issues, 'date-outside-range', '日期不在這次統計範圍內。', source);
   if (!explicitYear && found.length > 1) addIssue(issues, 'ambiguous-year', '這個月日對應到多個年份，請選擇正確日期。', source);
   return found.length === 1 || explicitYear ? found : [];
 }
@@ -125,17 +125,17 @@ function extractDates(text: string, options: ParserOptions): DateExtraction {
   for (const [word, offset] of Object.entries(relativeMap)) {
     if (!text.includes(word)) continue;
     if (!options.referenceDate) {
-      addIssue(issues, 'missing-reference-date', '相對日期需要這則訊息的參考日期，請補上後再解析。', word);
+      addIssue(issues, 'missing-reference-date', '「明天」等相對日期需要這則訊息的日期，請補上後再確認。', word);
       continue;
     }
     const date = DateTime.fromISO(options.referenceDate, { zone: 'UTC' }).plus({ days: offset });
     if (date >= DateTime.fromISO(options.startDate, { zone: 'UTC' }) && date <= DateTime.fromISO(options.endDate, { zone: 'UTC' })) dates.push(date.toISODate()!);
-    else addIssue(issues, 'date-outside-range', '日期不在活動設定的範圍內。', word);
+    else addIssue(issues, 'date-outside-range', '日期不在這次統計範圍內。', word);
   }
 
   if (/下下週|下下周|下週|下周|這週|這周|本週|本周/.test(text)) {
     if (!options.referenceDate) {
-      addIssue(issues, 'missing-reference-date', '相對星期需要這則訊息的參考日期，請補上後再解析。', text);
+      addIssue(issues, 'missing-reference-date', '「下週」等相對日期需要這則訊息的日期，請補上後再確認。', text);
     } else {
       const reference = DateTime.fromISO(options.referenceDate, { zone: 'UTC' });
       const nextWeekOffset = /下下週|下下周/.test(text) ? 14 : /下週|下周/.test(text) ? 7 : 0;
@@ -269,7 +269,7 @@ export function parseAvailability(text: string, options: ParserOptions): ParseRe
   const source = text.trim();
   const normalized = normalize(source);
   const issues: ParseIssue[] = [];
-  if (!source) return { intervals: [], issues: [{ code: 'empty', message: '請輸入回覆內容。', source, severity: 'error' }] };
+  if (!source) return { intervals: [], issues: [{ code: 'empty', message: '請貼上這位成員的空檔回覆。', source, severity: 'error' }] };
   if (/喔不對|哦不对|不對|不对|更正|改成|我改/.test(normalized)) {
     addIssue(issues, 'correction-review', '訊息包含更正內容，請選擇最後確認的時段。', source);
     return { intervals: [], issues };
@@ -279,7 +279,7 @@ export function parseAvailability(text: string, options: ParserOptions): ParseRe
     return { intervals: [], issues };
   }
   if (/不是不行|不是不能|只是晚一點|只是晚一点/.test(normalized)) {
-    addIssue(issues, 'ambiguous-negation', '這句話帶有轉折語意，請確認實際可出席時段。', source);
+    addIssue(issues, 'ambiguous-negation', '這句話有轉折語意，請確認實際可用時段。', source);
     return { intervals: [], issues };
   }
 
@@ -302,7 +302,7 @@ export function parseAvailability(text: string, options: ParserOptions): ParseRe
   let confirmed = !possible && !dateNeedsReview;
   if (possible) {
     confirmed = false;
-    addIssue(issues, 'possible-availability', '這段回覆只表示可能有空，不會計入確定出席。', source);
+    addIssue(issues, 'possible-availability', '這段回覆只表示可能有空，確認前不會計入共同空檔。', source);
   } else if (available && unavailable) {
     confirmed = false;
     status = 'possible';
@@ -321,7 +321,7 @@ export function parseAvailability(text: string, options: ParserOptions): ParseRe
   if (!timeRanges.length && daypart) {
     status = 'possible';
     confirmed = false;
-    addIssue(issues, 'daypart-review', '這是模糊時段；請確認套用的時間範圍後才會計入出席。', source);
+    addIssue(issues, 'daypart-review', '這是模糊時段，請先確認具體時間再計入共同空檔。', source);
     const [start, end] = daypartMinutes[daypart]!;
     timeRanges = end <= 1440
       ? [{ start: clockAtom(start), end: clockAtom(end) }]

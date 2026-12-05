@@ -25,9 +25,9 @@ function timeLabel(value: number, timeZone: string): string {
 export function buildPlainText(context: ExportContext): string {
   const lines = [
     context.title,
-    `統計範圍：${context.startDate}–${context.endDate} · 活動長度：${context.durationMinutes} 分鐘`,
+    `統計範圍：${context.startDate}–${context.endDate} · 候選時段長度：${context.durationMinutes} 分鐘`,
     '',
-    context.slots.length ? '推薦時段：' : '目前沒有符合活動長度的共同時段。'
+    context.slots.length ? '候選時段：' : '目前找不到符合指定長度的共同時段。'
   ];
   context.slots.slice(0, 10).forEach((slot, index) => {
     const people = `${slot.attendingIds.length}/${context.participants.length}`;
