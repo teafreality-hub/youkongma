@@ -431,9 +431,10 @@ function datesForFact(text: string, options: ParserOptions): string[] {
 }
 
 function personalLimit(text: string): number | undefined {
-  const match = /(?:最多(?:只能)?(?:待|參加|参加)?|只能(?:待|參加|参加)|不超過|不超过)\s*(\d{1,3})\s*(小時|小时|時|时|分鐘|分钟|分)?/u.exec(text);
+  const match = /(?:最多(?:只能)?(?:待|參加|参加)?|只能(?:待|參加|参加)|不超過|不超过)\s*(\d{1,3}|[零〇一二三四五六七八九十兩两]+)\s*(小時|小时|時|时|分鐘|分钟|分)?/u.exec(text);
   if (!match) return undefined;
-  const amount = Number(match[1]);
+  const amount = chineseNumber(match[1]!);
+  if (amount === undefined) return undefined;
   return /分鐘|分钟|分/.test(match[2] ?? '') ? amount : amount * 60;
 }
 
@@ -456,6 +457,7 @@ function factForInterval(interval: AvailabilityInterval, context: ParseContext, 
 
 function issueFacts(issues: ParseIssue[], text: string, context: ParseContext): SemanticFact[] {
   const dates = datesForFact(text, context);
+  const limit = personalLimit(text);
   return issues
     .filter((issue) => issue.severity !== 'error')
     .map((issue) => ({
@@ -466,9 +468,12 @@ function issueFacts(issues: ParseIssue[], text: string, context: ParseContext): 
       dateScope: dates,
       status: 'possible' as const,
       certainty: 'unresolved' as const,
-      unresolvedFields: issue.code.includes('time') || issue.code.includes('daypart') || issue.code.includes('meridiem')
-        ? ['startTime', 'endTime']
-        : ['availability']
+      ...(limit !== undefined ? { maxDurationMinutes: limit } : {}),
+      unresolvedFields: issue.code === 'missing-date'
+        ? ['date']
+        : issue.code.includes('time') || issue.code.includes('daypart') || issue.code.includes('meridiem')
+          ? ['startTime', 'endTime']
+          : ['availability']
     }));
 }
 

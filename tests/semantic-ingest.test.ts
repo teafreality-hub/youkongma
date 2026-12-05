@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DateTime } from 'luxon';
 import { ingestTranscript } from '../src/core/ingest';
+import { findMatchingWindows } from '../src/core/common-availability';
 import type { EventRecord } from '../src/core/models';
 
 const event = (): EventRecord => ({
@@ -64,5 +65,15 @@ describe('semantic transcript ingestion', () => {
     expect(intervals).toContainEqual(expect.objectContaining({ start: millis('2026-12-22', 13), end: millis('2026-12-22', 15), status: 'available' }));
     expect(intervals).toContainEqual(expect.objectContaining({ start: millis('2026-12-22', 15), end: millis('2026-12-22', 16), status: 'unavailable', confirmed: true }));
     expect(intervals).toContainEqual(expect.objectContaining({ start: millis('2026-12-22', 16), end: millis('2026-12-22', 18), status: 'available' }));
+  });
+
+  it('applies a participant’s Chinese two-hour stay limit to the parsed availability interval', () => {
+    const result = ingestTranscript(event(), '小林：12/22 下午1點到6點有空，我最多只能待兩小時');
+    const participant = result.participants[0]!;
+    const base = { window: { start: millis('2026-12-22', 13), end: millis('2026-12-22', 18) }, requiredParticipantIds: [participant.id] };
+
+    expect(participant.availability[0]?.maxDurationMinutes).toBe(120);
+    expect(findMatchingWindows([participant], { ...base, durationMs: 120 * 60_000 })).toHaveLength(1);
+    expect(findMatchingWindows([participant], { ...base, durationMs: 180 * 60_000 })).toHaveLength(0);
   });
 });

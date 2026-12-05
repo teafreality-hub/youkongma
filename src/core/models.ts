@@ -6,6 +6,7 @@ const ParticipantSchema = z.object({
   name: z.string().min(1),
   aliases: z.array(z.string()).optional(),
   required: z.boolean(),
+  maxDurationMinutes: z.number().int().positive().optional(),
   availability: z.array(AvailabilityIntervalSchema)
 });
 

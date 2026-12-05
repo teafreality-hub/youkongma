@@ -74,7 +74,10 @@ export function ingestTranscript(event: EventRecord, input: string, referenceDat
     if (isCorrection && parsed.intervals.length && !parsed.issues.some((issue) => issue.code === 'correction-review') && priorReply) {
       additions = additions.filter((interval) => interval.source !== priorReply.source);
     }
-    additions.push(...parsed.intervals.map((interval) => ({ ...interval, source: sourceKey })));
+    additions.push(...parsed.intervals.map((interval) => {
+      const limit = parsed.facts.find((fact) => fact.start === interval.start && fact.end === interval.end)?.maxDurationMinutes;
+      return { ...interval, source: sourceKey, ...(limit === undefined ? {} : { maxDurationMinutes: limit }) };
+    }));
     byParticipant.set(person.id, additions);
     const parsedDates = [...new Set(messageFacts.flatMap((fact) => fact.dateScope))];
     if (parsed.intervals.length || parsedDates.length) latestReply.set(person.id, { source: sourceKey, ...(parsedDates.length === 1 ? { date: parsedDates[0] } : {}) });

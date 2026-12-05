@@ -6,7 +6,8 @@ export type AvailabilityInterval = TimeInterval & {
   status: AvailabilityStatus;
   confirmed: boolean;
   source: string;
-  preference?: number;
+  preference?: number | undefined;
+  maxDurationMinutes?: number | undefined;
 };
 
 export type ParseIssue = {
@@ -32,7 +33,7 @@ export type SemanticFact = {
   status: AvailabilityStatus;
   start?: number;
   end?: number;
-  maxDurationMinutes?: number;
+  maxDurationMinutes?: number | undefined;
   certainty: 'explicit' | 'contextual' | 'confirmed' | 'unresolved';
   unresolvedFields: string[];
 };
@@ -70,6 +71,12 @@ export type ParticipantSchedule = {
   name: string;
   required: boolean;
   availability: AvailabilityInterval[];
+  maxDurationMinutes?: number | undefined;
+};
+
+export type MatchingWindow = TimeInterval & {
+  legalStartBounds: { earliest: number; latest: number };
+  participantIds: string[];
 };
 
 export type CandidateSlot = TimeInterval & {

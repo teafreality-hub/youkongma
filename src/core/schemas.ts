@@ -6,7 +6,8 @@ export const AvailabilityIntervalSchema = z.object({
   status: z.enum(['available', 'unavailable', 'possible']),
   confirmed: z.boolean(),
   source: z.string(),
-  preference: z.number().optional()
+  preference: z.number().optional(),
+  maxDurationMinutes: z.number().int().positive().optional()
 }).refine((interval) => interval.end > interval.start, { message: 'interval end must be after start' });
 
 export const SemanticFactSchema = z.object({

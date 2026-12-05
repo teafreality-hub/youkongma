@@ -45,19 +45,23 @@ export function findCandidateSlots(input: FindCandidateSlotsInput): CandidateSlo
     let preferenceScore = 0;
 
     for (const participant of participants) {
-      const definite = participant.availability.filter((interval) => interval.status === 'available' && interval.confirmed);
-      const busy = participant.availability.filter((interval) => interval.status === 'unavailable' && interval.confirmed);
+      const withinPersonalLimit = participant.maxDurationMinutes === undefined || durationMs <= participant.maxDurationMinutes * 60_000;
+      const definite = withinPersonalLimit ? participant.availability.filter((interval) => interval.status === 'available' && interval.confirmed
+        && (interval.maxDurationMinutes === undefined || durationMs <= interval.maxDurationMinutes * 60_000)) : [];
+      const busy = participant.availability.filter((interval) => interval.status === 'unavailable'
+        || (interval.status === 'available' && interval.maxDurationMinutes !== undefined && durationMs > interval.maxDurationMinutes * 60_000));
       const possible = participant.availability.filter((interval) => interval.status === 'possible');
-      const blocked = busy.some((interval) => overlaps(interval, start, end));
+      const uncertain = participant.availability.filter((interval) => interval.status === 'possible' || (interval.status === 'available' && !interval.confirmed));
+      const blocked = busy.some((interval) => overlaps(interval, start, end)) || uncertain.some((interval) => overlaps(interval, start, end));
       const definitelyFree = covers(definite, start, end) && !blocked;
       if (definitelyFree) {
         attendingIds.push(participant.id);
         preferenceScore += definite
           .filter((interval) => interval.start <= start && interval.end >= end)
           .reduce((score, interval) => score + (interval.preference ?? 0), 0);
-      } else if (blocked) {
+      } else if (busy.some((interval) => overlaps(interval, start, end))) {
         unavailableIds.push(participant.id);
-      } else if (covers(possible, start, end)) {
+      } else if (covers(possible, start, end) || uncertain.some((interval) => overlaps(interval, start, end))) {
         possibleIds.push(participant.id);
       } else {
         unknownIds.push(participant.id);
