@@ -1,5 +1,7 @@
 # 有空嗎
 
+線上試用：[GitHub Pages](https://teafreality-hub.github.io/youkongma/)
+
 「有空嗎」是免登入的本機優先排程工具。貼上多人聊天回覆或匯入 CSV/TSV，檢查解析後的時段，指定必要出席者，找出符合活動長度的共同空檔。
 
 ## 使用流程
@@ -34,7 +36,7 @@ npm run licenses
 
 ## 靜態部署
 
-建置輸出位於 `dist/`，可部署至支援 HTTPS 的靜態主機。沒有後端或付費 API。GitHub Pages 的 Vite 路徑設定與自動部署工作流程已備妥；免費公開部署需要公開 GitHub 儲存庫。詳細步驟見 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。目前尚未建立儲存庫或發布公開網站。
+建置輸出位於 `dist/`，可部署至支援 HTTPS 的靜態主機。沒有後端或付費 API。此專案目前透過公開 GitHub 儲存庫和 GitHub Actions 部署至上方網站；推送至 `main` 會自動更新。詳細步驟見 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。
 
 ## 文件
 

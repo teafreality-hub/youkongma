@@ -18,6 +18,7 @@
 | 首次載入後離線重新載入 | 通過，正式預覽版桌面與手機設定皆通過 | Playwright Service Worker cache 檢查 |
 | 依賴安全公告 | 通過，0 項 | `npm audit --json` |
 | 鎖定依賴授權資訊 | 通過，105 個套件、0 個缺少授權 metadata | `npm run licenses`、`THIRD_PARTY_NOTICES.md` |
+| GitHub Actions 建置與 Pages 部署 | 通過 | [工作流程執行](https://github.com/teafreality-hub/youkongma/actions/runs/47556464006)；公開頁面 HTTP 200 |
 
 正式建置輸出 JavaScript 593.06 kB（gzip 184.01 kB）、CSS 11.63 kB（gzip 3.28 kB）、HTML 0.72 kB（gzip 0.47 kB）。總 gzip 約 188 kB，低於 300 kB 的初始資源目標。Vite 仍對大於 500 kB 的未壓縮 JavaScript chunk 發出提示；gzip 後大小符合目標。
 
@@ -35,8 +36,6 @@
 
 ## 尚未執行的外部驗收
 
-- 沒有公開部署或上傳網站。
-- GitHub Actions 工作流程尚未在 GitHub 上執行；專案資料夾目前沒有連接遠端儲存庫。
 - 沒有以實體 iOS/Android 裝置測試安裝提示、主畫面圖示、分享表單或背景恢復。
 - 沒有執行 Lighthouse、螢幕閱讀器或 axe 無障礙稽核。
 - 沒有真實使用者語料標註與獨立保留集的精確率/覆蓋率量測。
@@ -46,7 +45,7 @@
 - 已加入 `.github/workflows/deploy.yml`，在推送到 `main` 時使用 GitHub Actions 建置並發布 `dist/`。
 - 已加入 GitHub Pages 子路徑 base 自動偵測。以 `GITHUB_REPOSITORY=sample-owner/youkongma` 的模擬環境建置，確認 HTML 使用 `/youkongma/` 資源路徑，Service Worker 檔案存在。
 - 移除 GitHub Actions 環境變數後再建置，確認一般根目錄部署仍使用 `/` 路徑。
-- 兩種 `npm run build` 均通過；GitHub 上的工作流程、實際公開網址及手機實機安裝仍未驗收。
+- 兩種 `npm run build` 均通過。2026-12-06 已將 49 個原始碼與文件檔推送至公開儲存庫 [`teafreality-hub/youkongma`](https://github.com/teafreality-hub/youkongma)，提交 `504b1c6186a12244328de9d3a02fcda635fbe934`。GitHub Actions 執行成功，實際網址 <https://teafreality-hub.github.io/youkongma/> 回傳 HTTP 200，頁面標題為「有空嗎｜多人空檔整理」。尚未以實體 iOS/Android 裝置驗收安裝與離線恢復。
 
 ## 已知限制
 
