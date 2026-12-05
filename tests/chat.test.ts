@@ -42,4 +42,11 @@ describe('chat transcript adapter', () => {
     expect(result.messages[0]?.text).toBe('週六下午\n三點後有空');
     expect(result.messages[0]?.source).toContain('三點後有空');
   });
+
+  it('resolves month-day headers from the selected activity year when no message date is supplied', async () => {
+    const chat = await chatPromise;
+    if (typeof chat.parseChatTranscript !== 'function') throw new Error('parseChatTranscript is not implemented');
+    const result = chat.parseChatTranscript('12/21\n小林：下午兩點後有空', { yearHint: 2026 });
+    expect(result.messages[0]).toMatchObject({ participantName: '小林', referenceDate: '2026-12-21' });
+  });
 });

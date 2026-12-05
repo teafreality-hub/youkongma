@@ -1,17 +1,23 @@
 import type { EventRecord, ParticipantRecord, SourceMessageRecord } from './models';
-import type { AvailabilityInterval, ParseIssue } from './types';
+import type { AvailabilityInterval, ParseIssue, SemanticFact } from './types';
 import { parseChatTranscript } from './chat';
-import { parseAvailability } from './parser';
+import { analyzeAvailability } from './parser';
 
 export type IngestTranscriptResult = {
   participants: ParticipantRecord[];
   messages: SourceMessageRecord[];
   issues: ParseIssue[];
+  facts: SemanticFact[];
 };
 
 export function ingestTranscript(event: EventRecord, input: string, referenceDate?: string): IngestTranscriptResult {
-  const chat = parseChatTranscript(input, { timeZone: event.timeZone, ...(referenceDate ? { referenceDate } : {}) });
+  const chat = parseChatTranscript(input, {
+    timeZone: event.timeZone,
+    yearHint: Number(event.startDate.slice(0, 4)),
+    ...(referenceDate ? { referenceDate } : {})
+  });
   const issues = [...chat.issues];
+  const facts: SemanticFact[] = [];
   const participants = event.participants.map((person) => ({ ...person, availability: [...person.availability] }));
   const byParticipant = new Map<string, AvailabilityInterval[]>();
   const needsCorrectionReview = new Set<string>();
@@ -24,14 +30,18 @@ export function ingestTranscript(event: EventRecord, input: string, referenceDat
       participants.push(person);
     }
 
-    const parsed = parseAvailability(message.text, {
+    const parsed = analyzeAvailability(message.text, {
       startDate: event.startDate,
       endDate: event.endDate,
       timeZone: event.timeZone,
       ...(message.referenceDate || referenceDate ? { referenceDate: message.referenceDate || referenceDate } : {}),
       dayWindow: event.dayWindow,
-      allowCrossMidnight: event.allowCrossMidnight
+      allowCrossMidnight: event.allowCrossMidnight,
+      confirmedLanguageConventions: ['taiwan-dot-hour'],
+      participantId: person.id,
+      participantName: name
     });
+    facts.push(...parsed.facts);
     issues.push(...parsed.issues.map((issue) => ({ ...issue, source: `${name}：${issue.source}` })));
     if (parsed.issues.some((issue) => issue.code === 'correction-review')) needsCorrectionReview.add(person.id);
     const additions = byParticipant.get(person.id) ?? [];
@@ -65,7 +75,8 @@ export function ingestTranscript(event: EventRecord, input: string, referenceDat
   return {
     participants,
     messages: [...event.messages.filter((message) => message.source !== 'chat-transcript'), ...chatMessages],
-    issues
+    issues,
+    facts
   };
 }
 

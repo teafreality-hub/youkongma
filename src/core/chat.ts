@@ -10,7 +10,7 @@ export type TranscriptMessage = {
 };
 
 export type ChatParseResult = { messages: TranscriptMessage[]; issues: ParseIssue[] };
-export type ChatParseOptions = { timeZone?: string; referenceDate?: string };
+export type ChatParseOptions = { timeZone?: string; referenceDate?: string; yearHint?: number };
 
 function parseDateHeader(line: string, yearHint?: number): string | undefined {
   const full = line.match(/^\s*(20\d{2})[/-](\d{1,2})[/-](\d{1,2})\s*$/);
@@ -42,7 +42,7 @@ export function parseChatTranscript(input: string, options: ChatParseOptions = {
   const lines = input.replace(/\r\n?/g, '\n').split('\n');
   const zone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
   const fallbackDate = options.referenceDate;
-  const fallbackYear = fallbackDate ? DateTime.fromISO(fallbackDate, { zone: 'UTC' }).year : undefined;
+  const fallbackYear = fallbackDate ? DateTime.fromISO(fallbackDate, { zone: 'UTC' }).year : options.yearHint;
   let currentDate: string | undefined;
 
   for (const originalLine of lines) {

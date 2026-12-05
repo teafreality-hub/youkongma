@@ -19,6 +19,21 @@ export type ParseIssue = {
 export type ParseResult = {
   intervals: AvailabilityInterval[];
   issues: ParseIssue[];
+  facts: SemanticFact[];
+};
+
+export type SemanticFact = {
+  participantId?: string;
+  participantName?: string;
+  source: string;
+  sourceSpan: { start: number; end: number };
+  dateScope: string[];
+  status: AvailabilityStatus;
+  start?: number;
+  end?: number;
+  maxDurationMinutes?: number;
+  certainty: 'explicit' | 'contextual' | 'confirmed' | 'unresolved';
+  unresolvedFields: string[];
 };
 
 export type ParserOptions = {
@@ -28,6 +43,12 @@ export type ParserOptions = {
   referenceDate?: string | undefined;
   dayWindow: { startMinute: number; endMinute: number };
   allowCrossMidnight?: boolean;
+};
+
+export type ParseContext = ParserOptions & {
+  confirmedLanguageConventions?: string[];
+  participantId?: string;
+  participantName?: string;
 };
 
 export type ParticipantSchedule = {
