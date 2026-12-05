@@ -1,11 +1,11 @@
-const CACHE_NAME = 'youkongma-shell-v3';
+const CACHE_NAME = 'youkongma-shell-v4';
 const SHELL_URL = './';
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
     const shell = new URL(SHELL_URL, self.registration.scope).href;
-    const response = await fetch(shell);
+    const response = await fetch(shell, { cache: 'reload' });
     await cache.put(shell, response.clone());
     const html = await response.text();
     const assets = [...html.matchAll(/(?:src|href)=["']([^"']+\.(?:js|css)(?:\?[^"']*)?)["']/g)]
@@ -34,7 +34,7 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     event.respondWith((async () => {
       try {
-        const response = await fetch(request);
+        const response = await fetch(request, { cache: 'reload' });
         if (response.ok) await (await caches.open(CACHE_NAME)).put(new URL(SHELL_URL, self.registration.scope).href, response.clone());
         return response;
       } catch {

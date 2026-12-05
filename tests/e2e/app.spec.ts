@@ -10,6 +10,7 @@ test('uses paste-first availability wording across the page and metadata', async
   expect(copy).toContain('符合指定長度的候選時段');
   expect(copy).toContain('貼上回覆後計算');
   await expect(page.locator('meta[name="description"]')).toHaveAttribute('content', /貼上多人空檔文字/);
+  await expect(page.getByRole('link', { name: '茶茶茶Bass' })).toHaveAttribute('href', 'https://www.youtube.com/@TeaaaBass');
 });
 
 test('pastes a date range and replies first, then lists the exact all-person overlap', async ({ page }) => {
@@ -110,8 +111,9 @@ test('reloads the installed application shell without a network connection', asy
     const script = document.querySelector('script[type="module"]')?.getAttribute('src');
     const css = document.querySelector('link[rel="stylesheet"]')?.getAttribute('href');
     const match = async (path: string | null | undefined) => path ? (await caches.match(new URL(path, location.href).href))?.status ?? null : null;
-    return { urls, scriptMatch: await match(script), cssMatch: await match(css), controller: navigator.serviceWorker.controller?.scriptURL };
+    return { cacheNames, urls, scriptMatch: await match(script), cssMatch: await match(css), controller: navigator.serviceWorker.controller?.scriptURL };
   });
+  expect(cachedUrls.cacheNames).toContain('youkongma-shell-v4');
   expect(cachedUrls.scriptMatch).toBe(200);
   expect(cachedUrls.cssMatch).toBe(200);
   await page.context().setOffline(true);

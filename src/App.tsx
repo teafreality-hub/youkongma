@@ -328,7 +328,7 @@ function App() {
       </section>
     </div>
     {reviewIssues.length > 0 && <section className="review-panel panel"><div className="section-head"><div><p className="eyebrow">人工校對</p><h2>待確認內容 · {reviewIssues.length} 則</h2></div><button className="icon-button" aria-label="清除校對提醒" onClick={() => setReviewIssues([])}>×</button></div><ul>{reviewIssues.map((issue, index) => <li key={`${issue.code}-${index}`}><b>{issue.message}</b><small>原文：{issue.source}</small></li>)}</ul></section>}
-    <footer className="page-footer"><span>{notice}</span><span>離線可用 · 免登入 · 回覆不會上傳 <button className="text-button clear-data" onClick={async () => { if (!window.confirm('確定清除此裝置儲存的所有統計、貼上文字和校對結果？此動作無法復原。')) return; await clearAllEvents(); setEvents([]); setEvent(null); setHasCleared(true); setNotice('本機統計資料已清除。'); }}>清除本機資料</button></span></footer>
+    <footer className="page-footer"><span>{notice}</span><span>離線可用 · 免登入 · 回覆不會上傳 <button className="text-button clear-data" onClick={async () => { if (!window.confirm('確定清除此裝置儲存的所有統計、貼上文字和校對結果？此動作無法復原。')) return; await clearAllEvents(); setEvents([]); setEvent(null); setHasCleared(true); setNotice('本機統計資料已清除。'); }}>清除本機資料</button></span><a className="creator-credit" href="https://www.youtube.com/@TeaaaBass" target="_blank" rel="noopener noreferrer">茶茶茶Bass</a></footer>
     <span className="sr-only">已整理 {totalMessages} 則訊息</span>
   </main>;
 }
