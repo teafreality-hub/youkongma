@@ -1,11 +1,47 @@
 import { expect, test } from '@playwright/test';
 
+test('pastes a date range and replies first, then lists the exact all-person overlap', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: '使用方式' })).toBeVisible();
+  await expect(page.getByText(/每人一行寫姓名和日期時段/)).toBeVisible();
+  await expect(page.getByText(/待確認的時段先校對/)).toBeVisible();
+  await page.getByLabel('回覆內容').fill('統計範圍：2026/12/21～2026/12/31\n小林：12/21 下午2點到5點有空\n阿明：12/21 下午3點到6點可以');
+  await page.getByRole('button', { name: /找出共同空檔/ }).click();
+  await expect(page.getByLabel('姓名').nth(0)).toHaveValue('小林');
+  await expect(page.getByLabel('姓名').nth(1)).toHaveValue('阿明');
+  await expect(page.getByLabel('必要出席').nth(0)).toBeChecked();
+  await expect(page.getByLabel('必要出席').nth(1)).toBeChecked();
+  await expect(page.getByText(/15:00.*17:00/).first()).toBeVisible();
+  await expect(page.getByText('全員共同空檔', { exact: true })).toBeVisible();
+
+  await page.getByLabel('回覆內容').fill('統計範圍：2026/12/22～2026/12/22\n小周：12/22 下午1點到3點有空');
+  await page.getByRole('button', { name: /找出共同空檔/ }).click();
+  await expect(page.getByLabel('姓名')).toHaveCount(1);
+  await expect(page.getByLabel('姓名')).toHaveValue('小周');
+});
+
+test('infers the date range from explicit dates without asking for setup first', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('回覆內容').fill('小林：2026/12/21 下午2點到5點有空\n阿明：2026/12/31 下午3點到6點可以');
+  await page.getByRole('button', { name: /找出共同空檔/ }).click();
+  await expect(page.getByText(/2026-12-21.*2026-12-31/)).toBeVisible();
+});
+
+test('asks for a date instead of reusing the default range when dates are missing', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('回覆內容').fill('小林：週六下午有空\n阿明：週六下午有空');
+  await page.getByRole('button', { name: /找出共同空檔/ }).click();
+  await expect(page.getByText(/請在第一行加上.*統計範圍/).first()).toBeVisible();
+  await expect(page.getByLabel('姓名')).toHaveCount(0);
+});
+
 test('sets the event range, reviews a reply, and sees exact attendee counts', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: /有空嗎/ })).toBeVisible();
+  await page.getByText(/進階設定（選填）/).click();
   await page.getByLabel('活動名稱').fill('週末聚餐');
   await page.getByLabel('回覆內容').fill('小林：2026/12/06 下午2點到5點有空\n阿明：2026/12/06 下午3點到6點可以');
-  await page.getByRole('button', { name: /解析回覆/ }).click();
+  await page.getByRole('button', { name: /找出共同空檔|解析回覆/ }).click();
   await expect(page.getByLabel('姓名').nth(0)).toHaveValue('小林');
   await expect(page.getByLabel('姓名').nth(1)).toHaveValue('阿明');
   await expect(page.getByText(/2\/2/).first()).toBeVisible();
@@ -15,9 +51,9 @@ test('keeps ambiguous replies out of confirmed attendance on mobile', async ({ p
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   await page.getByLabel('回覆內容').fill('小林：2026/12/06 7-9點可以');
-  await page.getByRole('button', { name: /解析回覆/ }).click();
+  await page.getByRole('button', { name: /找出共同空檔|解析回覆/ }).click();
   await expect(page.getByText(/需要確認/).first()).toBeVisible();
-  await expect(page.getByText(/0\/1/).first()).toBeVisible();
+  await expect(page.getByText(/目前沒有已確認的共同空檔/)).toBeVisible();
   const layout = await page.evaluate(() => ({
     width: document.documentElement.clientWidth,
     scrollWidth: document.documentElement.scrollWidth,
@@ -44,7 +80,7 @@ test('adds a member and a precise manual interval, then exports candidate data',
   await expect(page.getByText('14:00 – 16:00', { exact: true })).toBeVisible();
   await expect(page.getByText(/1\/1/).first()).toBeVisible();
   const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: '匯出 CSV' }).click();
+  await page.getByRole('button', { name: '匯出候選 CSV' }).click();
   expect((await downloadPromise).suggestedFilename()).toBe('有空嗎-推薦時段.csv');
 });
 

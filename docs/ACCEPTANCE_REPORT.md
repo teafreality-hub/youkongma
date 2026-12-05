@@ -8,27 +8,34 @@
 | 檢查 | 結果 | 證據 |
 | --- | --- | --- |
 | TypeScript 型別檢查 | 通過 | `npm run typecheck` |
-| Vitest | 通過，7 個檔案、644 項測試 | `npm test -- --reporter=dot` |
+| Vitest | 通過，9 個檔案、653 項測試 | `npm test` |
 | 600 組明確中文/英文格式組合 | 通過 | `tests/fixtures/parser-corpus.ts`、`tests/parser.test.ts` |
 | 區間屬性測試 | 通過，100 組隨機輸入 | `tests/availability.test.ts` |
 | 50 人 × 31 日效能門檻 | 通過，低於 500ms | `tests/performance.test.ts` |
 | 正式 Vite 建置 | 通過 | `npm run build`（Playwright 前置建置亦通過） |
-| Playwright 桌面與手機流程 | 通過，8 項（4 個流程 × 2 個瀏覽器設定） | `npm run test:e2e -- --reporter=line` |
+| Playwright 桌面與手機流程 | 通過，14 項（7 個流程 × 2 個瀏覽器設定） | `npm run test:e2e` |
 | 手機 390px 寬度 | 通過，沒有頁面水平溢位 | Playwright 手機版檢查 |
 | 首次載入後離線重新載入 | 通過，正式預覽版桌面與手機設定皆通過 | Playwright Service Worker cache 檢查 |
 | 依賴安全公告 | 通過，0 項 | `npm audit --json` |
 | 鎖定依賴授權資訊 | 通過，105 個套件、0 個缺少授權 metadata | `npm run licenses`、`THIRD_PARTY_NOTICES.md` |
 | GitHub Actions 建置與 Pages 部署 | 通過 | [工作流程執行](https://github.com/teafreality-hub/youkongma/actions/runs/47556464006)；公開頁面 HTTP 200 |
 
-正式建置輸出 JavaScript 593.06 kB（gzip 184.01 kB）、CSS 11.63 kB（gzip 3.28 kB）、HTML 0.72 kB（gzip 0.47 kB）。總 gzip 約 188 kB，低於 300 kB 的初始資源目標。Vite 仍對大於 500 kB 的未壓縮 JavaScript chunk 發出提示；gzip 後大小符合目標。
+正式建置輸出 JavaScript 599.47 kB（gzip 186.26 kB）、CSS 14.27 kB（gzip 3.84 kB）、HTML 0.72 kB（gzip 0.47 kB）。總 gzip 約 190.57 kB，低於 300 kB 的初始資源目標。Vite 仍對大於 500 kB 的未壓縮 JavaScript chunk 發出提示；gzip 後大小符合目標。
 
 ## 實際驗收流程
 
-- 建立活動、貼上兩位成員的回覆，確認結果顯示每個候選時段的完整出席人數。
+- 直接貼上統計範圍與兩位成員回覆，確認不需先設定活動，且顯示完整精確的共同區間。
+- 檢查首頁的三步操作說明在桌面與手機流程中均可見。
+- 只貼有明確日期的回覆，確認系統可推算日期範圍；模糊日期或時間仍要求校對。
+- 貼入模糊時段，確認它不會被算入確定出席。
+- 檢查新貼上的回覆會取代上一輪解析的成員，所有新成員預設為必要出席。
+- 使用選填進階設定、手動精確時段及 CSV 匯出候選資料。
 - 輸入含上午/下午歧義的回覆，確認介面提出人工確認，歧義時段不會加入確定出席數。
 - 新增成員和精確手動時段，確認候選結果及 CSV 下載。
 - 在正式 Service Worker 控制頁面後斷網並重新載入，確認介面、腳本和樣式仍能顯示。
 - 以 390px 手機版檢查頁面沒有水平捲動溢位。
+
+本次快速貼上介面及日期範圍變更已於本機測試和正式建置通過。GitHub Pages 目前仍是既有公開版本；本次更新尚未推送，因此尚未對公開網址做本次版本驗收。
 
 ## 解析測試的解讀
 
