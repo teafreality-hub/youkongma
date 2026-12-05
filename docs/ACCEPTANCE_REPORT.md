@@ -20,7 +20,7 @@
 | 鎖定依賴授權資訊 | 通過，105 個套件、0 個缺少授權 metadata | `npm run licenses`、`THIRD_PARTY_NOTICES.md` |
 | GitHub Actions 建置與 Pages 部署 | 通過 | [GitHub Actions](https://github.com/teafreality-hub/youkongma/actions)；公開根網址 HTTP 200，已確認新版署名 |
 
-正式建置輸出 JavaScript 600.35 kB（gzip 186.45 kB）、CSS 14.43 kB（gzip 3.89 kB）、HTML 0.79 kB（gzip 0.53 kB）。總 gzip 約 190.87 kB，低於 300 kB 的初始資源目標。Vite 仍對大於 500 kB 的未壓縮 JavaScript chunk 發出提示；gzip 後大小符合目標。
+正式建置輸出 JavaScript 601.42 kB（gzip 186.85 kB）、CSS 14.67 kB（gzip 3.95 kB）、HTML 0.79 kB（gzip 0.53 kB）。總 gzip 約 191.33 kB，低於 300 kB 的初始資源目標。Vite 仍對大於 500 kB 的未壓縮 JavaScript chunk 發出提示；gzip 後大小符合目標。
 
 ## 實際驗收流程
 
@@ -35,7 +35,7 @@
 - 在正式 Service Worker 控制頁面後斷網並重新載入，確認介面、腳本和樣式仍能顯示。
 - 以 390px 手機版檢查頁面沒有水平捲動溢位。
 
-本次確認的頁面文字已統一為「貼上大家的空檔 → 校對 → 找共同時段」，並在頁尾加入「茶茶茶Bass」YouTube 頻道連結。Service Worker 快取升至 v4，線上載入會重新驗證網頁快取。本機桌面與手機流程、離線快取、單元測試及正式建置均通過；推送提交 `3ff861e` 後，公開根網址已直接載入新版，無須加版本參數，且頁尾頻道連結指向 `https://www.youtube.com/@TeaaaBass`。
+本次確認的頁面文字已統一為「貼上大家的空檔 → 校對 → 找共同時段」。頁尾署名為一般文字「茶茶茶Bass」，後方的 Bilibili 與 YouTube 小圖標分別連到其主頁。Service Worker 快取升至 v4，線上載入會重新驗證網頁快取。本機桌面與手機流程、離線快取、單元測試及正式建置均通過；公開根網址已直接載入新版，無須加版本參數。
 
 ## 解析測試的解讀
 
@@ -52,7 +52,7 @@
 - 已加入 `.github/workflows/deploy.yml`，在推送到 `main` 時使用 GitHub Actions 建置並發布 `dist/`。
 - 已加入 GitHub Pages 子路徑 base 自動偵測。以 `GITHUB_REPOSITORY=sample-owner/youkongma` 的模擬環境建置，確認 HTML 使用 `/youkongma/` 資源路徑，Service Worker 檔案存在。
 - 移除 GitHub Actions 環境變數後再建置，確認一般根目錄部署仍使用 `/` 路徑。
-- 兩種 `npm run build` 均通過。提交 `3ff861e` 已推送至公開儲存庫 [`teafreality-hub/youkongma`](https://github.com/teafreality-hub/youkongma)。GitHub Pages 已更新，實際網址 <https://teafreality-hub.github.io/youkongma/> 回傳新版頁面；桌面瀏覽器確認頁尾連結存在且指向茶茶茶Bass 頻道。尚未以實體 iOS/Android 裝置驗收安裝與離線恢復。
+- 兩種 `npm run build` 均通過。最新修訂已推送至公開儲存庫 [`teafreality-hub/youkongma`](https://github.com/teafreality-hub/youkongma)。GitHub Pages 已更新，實際網址 <https://teafreality-hub.github.io/youkongma/> 回傳新版頁面；驗收確認署名文字、兩個圖標及各自連結。尚未以實體 iOS/Android 裝置驗收安裝與離線恢復。
 
 ## 已知限制
 

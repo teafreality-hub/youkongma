@@ -10,7 +10,9 @@ test('uses paste-first availability wording across the page and metadata', async
   expect(copy).toContain('符合指定長度的候選時段');
   expect(copy).toContain('貼上回覆後計算');
   await expect(page.locator('meta[name="description"]')).toHaveAttribute('content', /貼上多人空檔文字/);
-  await expect(page.getByRole('link', { name: '茶茶茶Bass' })).toHaveAttribute('href', 'https://www.youtube.com/@TeaaaBass');
+  await expect(page.getByText('茶茶茶Bass', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: '茶茶茶Bass 的 Bilibili 主頁' })).toHaveAttribute('href', 'https://space.bilibili.com/324972877');
+  await expect(page.getByRole('link', { name: '茶茶茶Bass 的 YouTube 主頁' })).toHaveAttribute('href', 'https://www.youtube.com/@TeaaaBass');
 });
 
 test('pastes a date range and replies first, then lists the exact all-person overlap', async ({ page }) => {
