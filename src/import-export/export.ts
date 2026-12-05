@@ -1,6 +1,6 @@
 import Papa from 'papaparse';
 import { DateTime } from 'luxon';
-import type { CandidateSlot } from '../core/types';
+import type { CandidateSlot, MatchingWindow } from '../core/types';
 
 export type ExportParticipant = { id: string; name: string };
 export type ExportContext = {
@@ -49,6 +49,29 @@ export function buildCsv(slots: CandidateSlot[], participants: ExportParticipant
     possible_count: slot.possibleIds.length,
     unknown_count: slot.unknownIds.length,
     required_members_present: slot.requiredPresent
+  })), { header: true });
+}
+
+export function buildMatchingWindowsText(windows: MatchingWindow[], durationMinutes: number, startDate: string, endDate: string, participants: ExportParticipant[], timeZone: string): string {
+  const lines = [`有空嗎｜${startDate}～${endDate}｜活動時長 ${durationMinutes} 分鐘`, `全員共同空檔（${participants.length} 位成員）：`];
+  for (const window of windows) {
+    lines.push(`${dateLabel(window.start, timeZone)} ${timeLabel(window.start, timeZone)}–${timeLabel(window.end, timeZone)}；可開始 ${timeLabel(window.legalStartBounds.earliest, timeZone)}–${timeLabel(window.legalStartBounds.latest, timeZone)}`);
+  }
+  if (!windows.length) lines.push('目前沒有足夠長的全員共同空檔。');
+  return lines.join('\n');
+}
+
+export function buildMatchingWindowsCsv(windows: MatchingWindow[], durationMinutes: number, participants: ExportParticipant[], timeZone: string): string {
+  return Papa.unparse(windows.map((window) => ({
+    date: DateTime.fromMillis(window.start, { zone: timeZone }).toISODate(),
+    common_start: DateTime.fromMillis(window.start, { zone: timeZone }).toFormat("yyyy-MM-dd'T'HH:mm"),
+    common_end: DateTime.fromMillis(window.end, { zone: timeZone }).toFormat("yyyy-MM-dd'T'HH:mm"),
+    earliest_start: DateTime.fromMillis(window.legalStartBounds.earliest, { zone: timeZone }).toFormat("yyyy-MM-dd'T'HH:mm"),
+    latest_start: DateTime.fromMillis(window.legalStartBounds.latest, { zone: timeZone }).toFormat("yyyy-MM-dd'T'HH:mm"),
+    activity_duration_minutes: durationMinutes,
+    participants: window.participantIds.map((id) => participants.find((person) => person.id === id)?.name ?? id).join(', '),
+    participant_count: window.participantIds.length,
+    all_required_participants_present: true
   })), { header: true });
 }
 

@@ -33,6 +33,8 @@ describe('result exports', () => {
     expect(exporter.buildPlainText).toBeTypeOf('function');
     expect(exporter.buildCsv).toBeTypeOf('function');
     expect(exporter.buildIcs).toBeTypeOf('function');
+    expect(exporter.buildMatchingWindowsText).toBeTypeOf('function');
+    expect(exporter.buildMatchingWindowsCsv).toBeTypeOf('function');
   });
 
   it('makes a shareable result without participant names by default', async () => {
@@ -68,5 +70,25 @@ describe('result exports', () => {
     expect(ics).toContain('SUMMARY:聚餐\\, meetup');
     expect(ics).toContain('DTSTART:20261206T061000Z');
     expect(ics).toContain('END:VCALENDAR');
+  });
+
+  it('exports every fully matched window with legal start bounds and exact duration', async () => {
+    const exporter = await exportPromise;
+    if (typeof exporter.buildMatchingWindowsText !== 'function' || typeof exporter.buildMatchingWindowsCsv !== 'function') throw new Error('matching-window exports are not implemented');
+    const start = DateTime.fromISO('2026-12-06T14:10', { zone: 'Asia/Taipei' }).toMillis();
+    const end = DateTime.fromISO('2026-12-06T18:10', { zone: 'Asia/Taipei' }).toMillis();
+    const earliest = start;
+    const latest = DateTime.fromISO('2026-12-06T16:10', { zone: 'Asia/Taipei' }).toMillis();
+    const window = { start, end, legalStartBounds: { earliest, latest }, participantIds: ['p1'] };
+    const participants = [{ id: 'p1', name: '小林' }];
+    const report = exporter.buildMatchingWindowsText([window], 120, '2026-12-06', '2026-12-06', participants, 'Asia/Taipei');
+    const csv = exporter.buildMatchingWindowsCsv([window], 120, participants, 'Asia/Taipei');
+    expect(report).toContain('2026-12-06～2026-12-06');
+    expect(report).toContain('可開始 14:10–16:10');
+    expect(csv).toContain('common_start,common_end,earliest_start,latest_start,activity_duration_minutes');
+    expect(csv).toContain('2026-12-06T14:10');
+    expect(csv).toContain('2026-12-06T18:10');
+    expect(csv).toContain('120');
+    expect(csv).toContain('小林');
   });
 });

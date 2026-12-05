@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 
 async function confirmActivity(page: import('@playwright/test').Page, start = '2026-12-21', end = '2026-12-31', duration = '2 小時') {
   await page.getByLabel('活動開始日期').fill(start);
@@ -6,6 +7,103 @@ async function confirmActivity(page: import('@playwright/test').Page, start = '2
   await page.getByRole('button', { name: duration }).click();
   await page.getByRole('button', { name: /確認日期範圍與活動時長/ }).click();
 }
+
+test('keeps confirmed wording after duration changes and reloads the local record', async ({ page }) => {
+  await page.goto('/');
+  await confirmActivity(page, '2026-12-21', '2026-12-21');
+  await page.getByLabel('大家的空檔回覆').fill('昱宏：12/21 下午到晚上都可以');
+  await page.getByRole('button', { name: '找出符合時長的共同時段' }).click();
+  await page.getByLabel('確認開始時間').fill('13:00');
+  await page.getByLabel('確認結束時間').fill('23:00');
+  await page.getByRole('button', { name: '確認此時段' }).click();
+  await expect(page.getByText(/活動需 2 小時，可開始時間 13:00–21:00/)).toBeVisible();
+
+  await page.getByRole('button', { name: '3 小時' }).click();
+  await page.getByRole('button', { name: '確認日期範圍與活動時長' }).click();
+  await expect(page.getByRole('heading', { name: /待確認內容/ })).toHaveCount(0);
+  await expect(page.getByText(/活動需 3 小時，可開始時間 13:00–20:00/)).toBeVisible();
+  await expect(page.getByText('已儲存在這部裝置。')).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByLabel('大家的空檔回覆')).toHaveValue('昱宏：12/21 下午到晚上都可以');
+  await expect(page.getByRole('heading', { name: /待確認內容/ })).toHaveCount(0);
+  await expect(page.getByText(/活動需 3 小時，可開始時間 13:00–20:00/)).toBeVisible();
+  await page.getByText('更多：成員校對、匯入、匯出與備份').click();
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: '下載本機備份' }).click();
+  const backupPath = await (await downloadPromise).path();
+  const backup = JSON.parse(await readFile(backupPath!, 'utf8')) as { events: Array<{ analysisInput: string; messages: Array<{ facts?: Array<{ certainty: string }> }> }> };
+  expect(backup.events[0]?.analysisInput).toBe('昱宏：12/21 下午到晚上都可以');
+  expect(backup.events[0]?.messages[0]?.facts?.some((fact) => fact.certainty === 'confirmed')).toBe(true);
+});
+
+test('retains an unchanged confirmed source when another reply is added', async ({ page }) => {
+  await page.goto('/');
+  await confirmActivity(page, '2026-12-21', '2026-12-21');
+  const source = '小林：12/21 下午到晚上都可以\n阿明：12/21 下午2點到6點都可以';
+  await page.getByLabel('大家的空檔回覆').fill(source);
+  await page.getByRole('button', { name: '找出符合時長的共同時段' }).click();
+  await page.getByLabel('確認開始時間').fill('13:00');
+  await page.getByLabel('確認結束時間').fill('23:00');
+  await page.getByRole('button', { name: '確認此時段' }).click();
+
+  await page.getByLabel('大家的空檔回覆').fill(`${source}\n小周：12/21 下午2點到6點可以`);
+  await page.getByRole('button', { name: '找出符合時長的共同時段' }).click();
+  await expect(page.getByRole('heading', { name: /待確認內容/ })).toHaveCount(0);
+  await expect(page.getByText(/活動需 2 小時，可開始時間 14:00–16:00/)).toBeVisible();
+});
+
+test('invalidates a result when its selected date range or timezone changes', async ({ page }) => {
+  await page.goto('/');
+  await confirmActivity(page, '2026-12-21', '2026-12-21');
+  await page.getByLabel('大家的空檔回覆').fill('小林：12/21 下午2點到5點有空');
+  await page.getByRole('button', { name: '找出符合時長的共同時段' }).click();
+  await expect(page.getByText(/活動需 2 小時，可開始時間 14:00–15:00/)).toBeVisible();
+
+  await page.getByLabel('活動開始日期').fill('2026-12-22');
+  await page.getByLabel('活動結束日期').fill('2026-12-22');
+  await expect(page.getByText(/內容或活動條件已變更，請重新分析/)).toBeVisible();
+  await page.getByRole('button', { name: '確認日期範圍與活動時長' }).click();
+  await expect(page.getByText(/內容或活動條件已變更，請重新分析/)).toBeVisible();
+  await page.getByRole('button', { name: '找出符合時長的共同時段' }).click();
+  await expect(page.getByText('尚有內容待確認，確認後才會更新共同時段。')).toBeVisible();
+
+  await page.getByText('更多：成員校對、匯入、匯出與備份').click();
+  await page.getByText('時區與每日搜尋範圍').click();
+  await page.getByLabel('顯示時區').fill('America/Los_Angeles');
+  await expect(page.getByText(/內容或活動條件已變更，請重新分析/)).toBeVisible();
+  await expect(page.getByRole('button', { name: '下載完全符合時段 CSV' })).toBeDisabled();
+});
+
+test('loads a legacy V1 local database record and marks its unknown parse context for review', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByLabel('大家的空檔回覆')).toBeVisible();
+  await page.evaluate(async () => {
+    const open = indexedDB.open('youkongma-local');
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const transaction = database.transaction('events', 'readwrite');
+    transaction.objectStore('events').put({
+      id: 'legacy-event', title: '舊版聚會', startDate: '2026-12-21', endDate: '2026-12-21', timeZone: 'Asia/Taipei',
+      durationMinutes: 120, stepMinutes: 15, dayWindow: { startMinute: 540, endMinute: 1380 }, allowCrossMidnight: false,
+      requiredParticipantIds: ['legacy-person'], participants: [{ id: 'legacy-person', name: '舊成員', required: true, availability: [] }],
+      messages: [{ id: 'legacy-message', participantId: 'legacy-person', rawText: '12/21 下午2點到5點有空', source: 'chat-transcript' }],
+      createdAt: 1797850000000, updatedAt: 1797850000001
+    });
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+    database.close();
+  });
+  await page.reload();
+  await expect(page.getByLabel('大家的空檔回覆')).toHaveValue('舊成員：12/21 下午2點到5點有空');
+  await expect(page.getByText(/內容或活動條件已變更，請重新分析/)).toBeVisible();
+  await expect(page.getByRole('button', { name: '找出符合時長的共同時段' })).toBeDisabled();
+});
 
 test('v2 compact workflow confirms activity conditions, shows only full matches, and invalidates stale copy', async ({ page }) => {
   await page.goto('/');
@@ -60,7 +158,7 @@ test('v2 compact workflow fits a mobile screen without horizontal scrolling', as
 
 test('shows the concise date-duration-paste guide and creator links', async ({ page }) => {
   await page.goto('/');
-  await expect(page).toHaveTitle('有空嗎｜貼上空檔找共同時間');
+  await expect(page).toHaveTitle('有空嗎｜設定時長，找共同空檔');
   await expect(page.getByRole('heading', { level: 1, name: /找出大家都能完整參加的時段/ })).toBeVisible();
   const copy = await page.locator('body').innerText();
   expect(copy).not.toContain('大家都有空的時候，一眼就找到。');
@@ -164,7 +262,12 @@ test('keeps manual editing and fully matched exports under More', async ({ page 
   await expect(page.getByText(/14:00–16:00/).first()).toBeVisible();
   const downloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: '下載完全符合時段 CSV' }).click();
-  expect((await downloadPromise).suggestedFilename()).toBe('有空嗎-完全符合時段.csv');
+  const csvDownload = await downloadPromise;
+  expect(csvDownload.suggestedFilename()).toBe('有空嗎-完全符合時段.csv');
+  const csv = await readFile((await csvDownload.path())!, 'utf8');
+  expect(csv).toContain('2026-12-06T14:00');
+  expect(csv).toContain('2026-12-06T16:00');
+  expect(csv).toContain('all_required_participants_present');
 });
 
 test('reloads the installed application shell without a network connection', async ({ page }) => {
@@ -183,7 +286,7 @@ test('reloads the installed application shell without a network connection', asy
     const match = async (path: string | null | undefined) => path ? (await caches.match(new URL(path, location.href).href))?.status ?? null : null;
     return { cacheNames, urls, scriptMatch: await match(script), cssMatch: await match(css), controller: navigator.serviceWorker.controller?.scriptURL };
   });
-  expect(cachedUrls.cacheNames).toContain('youkongma-shell-v4');
+  expect(cachedUrls.cacheNames.filter((name) => name.startsWith('youkongma-shell-'))).toHaveLength(1);
   expect(cachedUrls.scriptMatch).toBe(200);
   expect(cachedUrls.cssMatch).toBe(200);
   await page.context().setOffline(true);

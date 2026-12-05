@@ -2,13 +2,13 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { CalendarDays, Check, ClipboardCopy, Download, FileUp, Plus, Trash2 } from 'lucide-react';
 import { DateTime } from 'luxon';
 import type { ParseIssue, ParticipantSchedule, SemanticFact, UnresolvedQuestion } from './core/types';
-import { ingestTranscript } from './core/ingest';
+import { ingestTranscript, type IngestTranscriptResult } from './core/ingest';
 import { EventSchema, type EventRecord, type ParticipantRecord, type SourceMessageRecord } from './core/models';
 import { findMatchingWindows } from './core/common-availability';
 import { createBackup, parseBackup } from './storage/backup';
 import { clearAllEvents, deleteEvent, listEvents, saveEvent } from './storage/db';
 import { parseAvailabilityTable } from './import-export/table';
-import { buildCsv, buildIcs } from './import-export/export';
+import { buildIcs, buildMatchingWindowsCsv, buildMatchingWindowsText } from './import-export/export';
 import { resolveQuickInput } from './core/quick-input';
 
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Taipei';
@@ -41,8 +41,56 @@ function dateTimeLabel(value: number, timeZone: string) {
   return DateTime.fromMillis(value, { zone: timeZone }).toFormat('M/d (ccc)');
 }
 
-function inputKey(event: EventRecord, durationMinutes: number, transcript: string, referenceDate = '') {
-  return [event.startDate, event.endDate, event.timeZone, event.dayWindow.startMinute, event.dayWindow.endMinute, event.allowCrossMidnight, durationMinutes, referenceDate, transcript].join('|');
+function semanticContextKey(event: EventRecord, referenceDate = '') {
+  return JSON.stringify([event.startDate, event.endDate, event.timeZone, event.dayWindow.startMinute, event.dayWindow.endMinute, event.allowCrossMidnight, referenceDate]);
+}
+
+function analysisKey(contextKey: string, transcript: string) {
+  return JSON.stringify([contextKey, transcript]);
+}
+
+function savedAnalysisKey(event: EventRecord) {
+  return event.analysisContextKey && event.analysisInput !== undefined
+    ? analysisKey(event.analysisContextKey, event.analysisInput)
+    : '';
+}
+
+function retainConfirmedSources(result: IngestTranscriptResult, previous: EventRecord, contextMatches: boolean): IngestTranscriptResult {
+  if (!contextMatches) return result;
+  const priorBySource = new Map<string, NonNullable<SourceMessageRecord['facts']>>();
+  for (const message of previous.messages) {
+    if (message.source !== 'chat-transcript' || !message.participantId) continue;
+    const person = previous.participants.find((item) => item.id === message.participantId);
+    const confirmed = (message.facts ?? []).filter((fact) => fact.certainty === 'confirmed');
+    if (person && confirmed.length) priorBySource.set(JSON.stringify([person.name, message.rawText]), confirmed);
+  }
+  const participants = result.participants.map((person) => ({ ...person, availability: [...person.availability] }));
+  const resolvedIssues = new Set<string>();
+  const messages = result.messages.map((message) => {
+    if (message.source !== 'chat-transcript' || !message.participantId) return message;
+    const person = participants.find((item) => item.id === message.participantId);
+    const saved = person ? priorBySource.get(JSON.stringify([person.name, message.rawText])) : undefined;
+    const unresolved = (message.issues?.length ?? 0) > 0 || (message.facts ?? []).some((fact) => fact.certainty === 'unresolved');
+    if (!person || !saved?.length || !unresolved) return message;
+    const revived = saved.map((fact) => ({ ...fact, participantId: person.id, participantName: person.name, sourceMessageId: message.id }));
+    const known = (message.facts ?? []).filter((fact) => fact.certainty !== 'unresolved');
+    const allFacts = [...known, ...revived].filter((fact, index, all) => all.findIndex((other) =>
+      other.status === fact.status && other.certainty === fact.certainty && other.start === fact.start && other.end === fact.end && other.dateScope.join(',') === fact.dateScope.join(',')
+    ) === index);
+    const sourceKey = `reply:${person.id}:${message.rawText}`;
+    const revivedIntervals = revived.flatMap((fact) => fact.start === undefined || fact.end === undefined ? [] : [{
+      start: fact.start, end: fact.end, status: fact.status, confirmed: true, source: sourceKey,
+      ...(fact.maxDurationMinutes === undefined ? {} : { maxDurationMinutes: fact.maxDurationMinutes })
+    }]);
+    person.availability = [
+      ...person.availability.filter((interval) => !(interval.source === sourceKey && interval.status === 'possible' && !interval.confirmed)),
+      ...revivedIntervals.filter((interval) => !person.availability.some((existing) => existing.start === interval.start && existing.end === interval.end && existing.status === interval.status && existing.confirmed))
+    ];
+    resolvedIssues.add(`${person.name}：${message.rawText}`);
+    return { ...message, issues: [], facts: allFacts };
+  });
+  const issues = result.issues.filter((issue) => ![...resolvedIssues].some((source) => issue.source === source || issue.source.startsWith(source)));
+  return { ...result, participants, messages, issues, unresolvedQuestions: buildQuestions(messages, participants) };
 }
 
 function durationFromInputs(hours: string, minutes: string): number | undefined {
@@ -103,7 +151,7 @@ function App() {
         found = [initial];
       }
       const current = found[0]!;
-      const restoredText = current.messages
+      const restoredText = current.analysisInput ?? current.messages
         .filter((message) => message.source === 'chat-transcript')
         .map((message) => {
           const name = current.participants.find((person) => person.id === message.participantId)?.name;
@@ -114,11 +162,13 @@ function App() {
       setDurationHours(String(Math.floor(current.durationMinutes / 60)));
       setDurationMinutes(String(current.durationMinutes % 60));
       setTranscript(restoredText);
+      const restoredReferenceDate = current.analysisReferenceDate ?? '';
+      setReferenceDate(restoredReferenceDate);
       setQuestions(buildQuestions(current.messages, current.participants));
-      setHasAnalyzed(current.messages.some((message) => message.source === 'chat-transcript'));
-      setSetupConfirmed(current.messages.some((message) => message.source === 'chat-transcript'));
-      setAnalysisSnapshot(inputKey(current, current.durationMinutes, restoredText));
-      setReferenceDate('');
+      const analyzed = current.messages.some((message) => message.source === 'chat-transcript');
+      setHasAnalyzed(analyzed);
+      setSetupConfirmed(analyzed && current.analysisContextKey === semanticContextKey(current, restoredReferenceDate));
+      setAnalysisSnapshot(savedAnalysisKey(current));
     })();
   }, []);
 
@@ -140,7 +190,7 @@ function App() {
   const rangeValid = Boolean(event && event.startDate && event.endDate && event.endDate >= event.startDate
     && DateTime.fromISO(event.startDate, { zone: 'UTC' }).isValid && DateTime.fromISO(event.endDate, { zone: 'UTC' }).isValid
     && DateTime.fromISO(event.endDate, { zone: 'UTC' }).diff(DateTime.fromISO(event.startDate, { zone: 'UTC' }), 'days').days < 366);
-  const stale = Boolean(event && hasAnalyzed && analysisSnapshot !== inputKey(event, totalDuration ?? -1, transcript, referenceDate));
+  const stale = Boolean(event && hasAnalyzed && (!setupConfirmed || analysisSnapshot !== analysisKey(semanticContextKey(event, referenceDate), transcript)));
   const matchingWindows = useMemo(() => {
     const current = event;
     if (!current || !hasAnalyzed || stale || !totalDuration || !rangeValid) return [];
@@ -214,17 +264,21 @@ function App() {
       messages: []
     };
     const result = ingestTranscript(base, analysisText, referenceDate || undefined);
-    const participants = result.participants.map((person) => ({ ...person, required: true }));
+    const analyzed = retainConfirmedSources(result, currentEvent, currentEvent.analysisContextKey === semanticContextKey(currentEvent, referenceDate));
+    const participants = analyzed.participants.map((person) => ({ ...person, required: true }));
     updateEvent({
       participants,
       requiredParticipantIds: participants.map((person) => person.id),
-      messages: result.messages,
-      durationMinutes: totalDuration!
+      messages: analyzed.messages,
+      durationMinutes: totalDuration!,
+      analysisInput: transcript,
+      analysisReferenceDate: referenceDate || undefined,
+      analysisContextKey: semanticContextKey(currentEvent, referenceDate)
     });
-    setQuestions(result.unresolvedQuestions);
-    setReviewIssues(result.issues);
+    setQuestions(analyzed.unresolvedQuestions);
+    setReviewIssues(analyzed.issues);
     setHasAnalyzed(true);
-    setAnalysisSnapshot(inputKey(currentEvent, totalDuration!, transcript, referenceDate));
+    setAnalysisSnapshot(analysisKey(semanticContextKey(currentEvent, referenceDate), transcript));
     setNotice(`已辨識 ${participants.length} 位成員；尚未確認的內容不會列入共同時段。`);
   }
 
@@ -354,17 +408,19 @@ function App() {
       const restored = found[0] ?? currentEvent;
       setEvents(found);
       setEvent(restored);
-      const restoredText = restored.messages.map((message) => {
+      const restoredText = restored.analysisInput ?? restored.messages.map((message) => {
         const name = restored.participants.find((person) => person.id === message.participantId)?.name;
         return name ? `${name}：${message.rawText}` : message.rawText;
       }).join('\n');
+      const restoredReferenceDate = restored.analysisReferenceDate ?? '';
       setTranscript(restoredText);
+      setReferenceDate(restoredReferenceDate);
       setQuestions(buildQuestions(restored.messages, restored.participants));
       setHasAnalyzed(restored.messages.length > 0);
-      setSetupConfirmed(restored.messages.length > 0);
+      setSetupConfirmed(restored.messages.length > 0 && restored.analysisContextKey === semanticContextKey(restored, restoredReferenceDate));
       setDurationHours(String(Math.floor(restored.durationMinutes / 60)));
       setDurationMinutes(String(restored.durationMinutes % 60));
-      setAnalysisSnapshot(inputKey(restored, restored.durationMinutes, restoredText));
+      setAnalysisSnapshot(savedAnalysisKey(restored));
       setNotice(`已還原 ${backup.events.length} 份統計。`);
     } catch {
       setNotice('備份檔格式或版本無效，沒有匯入資料。');
@@ -373,22 +429,14 @@ function App() {
 
   function downloadMatchingCsv() {
     const current = event;
-    if (!current) return;
-    const rows = matchingWindows.map((window) => ({
-      start: window.legalStartBounds.earliest,
-      end: window.legalStartBounds.earliest + (totalDuration ?? 0) * 60_000,
-      attendingIds: window.participantIds,
-      possibleIds: [], unavailableIds: [], unknownIds: [], requiredPresent: true,
-      attendanceRatio: 1, preferenceScore: 0
-    }));
-    saveFile('有空嗎-完全符合時段.csv', buildCsv(rows, current.participants, current.timeZone), 'text/csv;charset=utf-8');
+    if (!current || totalDuration === undefined) return;
+    saveFile('有空嗎-完全符合時段.csv', buildMatchingWindowsCsv(matchingWindows, totalDuration, current.participants, current.timeZone), 'text/csv;charset=utf-8');
   }
 
   function downloadMatchingText() {
     const current = event;
-    if (!current) return;
-    const lines = matchingWindows.map((window) => `${dateTimeLabel(window.start, current.timeZone)} ${timeLabel(window.start, current.timeZone)}–${timeLabel(window.end, current.timeZone)}；可開始 ${timeLabel(window.legalStartBounds.earliest, current.timeZone)}–${timeLabel(window.legalStartBounds.latest, current.timeZone)}`);
-    saveFile('有空嗎-完全符合時段.txt', lines.join('\n'), 'text/plain;charset=utf-8');
+    if (!current || totalDuration === undefined) return;
+    saveFile('有空嗎-完全符合時段.txt', buildMatchingWindowsText(matchingWindows, totalDuration, current.startDate, current.endDate, current.participants, current.timeZone), 'text/plain;charset=utf-8');
   }
 
   function downloadFirstCalendar() {
@@ -523,10 +571,10 @@ function App() {
         {reviewIssues.length > 0 && <details className="more-section"><summary>解析細節與提醒（{reviewIssues.length}）</summary><ul className="review-details">{reviewIssues.map((issue, index) => <li key={`${issue.code}-${index}`}><b>{issue.message}</b><small>原文：{issue.source}</small></li>)}</ul></details>}
         <div className="more-row">
           <button className="button outline" type="button" onClick={() => setHistoryOpen(!historyOpen)}><CalendarDays size={16} />統計紀錄</button>
-          <button className="button outline" type="button" onClick={async () => { const created = newEvent(); await saveEvent(created); const found = await listEvents(); setEvents(found); setEvent(created); setTranscript(''); setQuestions([]); setReviewIssues([]); setHasAnalyzed(false); setAnalysisSnapshot(''); setSetupConfirmed(false); setDurationHours('2'); setDurationMinutes('0'); setHistoryOpen(false); }}>新增統計</button>
+          <button className="button outline" type="button" onClick={async () => { const created = newEvent(); await saveEvent(created); const found = await listEvents(); setEvents(found); setEvent(created); setTranscript(''); setReferenceDate(''); setQuestions([]); setReviewIssues([]); setHasAnalyzed(false); setAnalysisSnapshot(''); setSetupConfirmed(false); setDurationHours('2'); setDurationMinutes('0'); setHistoryOpen(false); }}>新增統計</button>
           <button className="text-button clear-data" type="button" onClick={async () => { if (!window.confirm('確定清除此裝置儲存的所有統計、貼上文字和校對結果？此動作無法復原。')) return; await clearAllEvents(); setEvents([]); setEvent(null); setHasCleared(true); }}>清除本機資料</button>
         </div>
-        {historyOpen && <div className="history-list">{events.map((saved) => <div className="history-row" key={saved.id}><button className="text-button" onClick={() => { setEvent(saved); const text = saved.messages.map((message) => { const name = saved.participants.find((person) => person.id === message.participantId)?.name; return name ? `${name}：${message.rawText}` : message.rawText; }).join('\n'); setTranscript(text); setDurationHours(String(Math.floor(saved.durationMinutes / 60))); setDurationMinutes(String(saved.durationMinutes % 60)); setQuestions(buildQuestions(saved.messages, saved.participants)); setHasAnalyzed(saved.messages.length > 0); setSetupConfirmed(saved.messages.length > 0); setAnalysisSnapshot(inputKey(saved, saved.durationMinutes, text)); setHistoryOpen(false); }}>{saved.startDate}～{saved.endDate}<small>{saved.participants.length} 位成員</small></button><button className="icon-button danger" aria-label="刪除這份統計" onClick={async () => { await deleteEvent(saved.id); const found = await listEvents(); setEvents(found); if (event.id === saved.id) setEvent(found[0] ?? null); }}><Trash2 size={15} /></button></div>)}</div>}
+        {historyOpen && <div className="history-list">{events.map((saved) => <div className="history-row" key={saved.id}><button className="text-button" onClick={() => { setEvent(saved); const text = saved.analysisInput ?? saved.messages.map((message) => { const name = saved.participants.find((person) => person.id === message.participantId)?.name; return name ? `${name}：${message.rawText}` : message.rawText; }).join('\n'); const savedReferenceDate = saved.analysisReferenceDate ?? ''; setTranscript(text); setReferenceDate(savedReferenceDate); setDurationHours(String(Math.floor(saved.durationMinutes / 60))); setDurationMinutes(String(saved.durationMinutes % 60)); setQuestions(buildQuestions(saved.messages, saved.participants)); setHasAnalyzed(saved.messages.length > 0); setSetupConfirmed(saved.messages.length > 0 && saved.analysisContextKey === semanticContextKey(saved, savedReferenceDate)); setAnalysisSnapshot(savedAnalysisKey(saved)); setHistoryOpen(false); }}>{saved.startDate}～{saved.endDate}<small>{saved.participants.length} 位成員</small></button><button className="icon-button danger" aria-label="刪除這份統計" onClick={async () => { await deleteEvent(saved.id); const found = await listEvents(); setEvents(found); if (event.id === saved.id) setEvent(found[0] ?? null); }}><Trash2 size={15} /></button></div>)}</div>}
       </div>
     </details>
 

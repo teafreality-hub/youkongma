@@ -7,14 +7,15 @@ Dexie 資料庫名稱 `youkongma-local`，版本 1，`events` 以活動 ID 為�
 - 活動名稱、日期範圍、IANA 時區、活動長度、候選間隔、每日搜尋窗和跨午夜設定。
 - 必要出席者 ID。
 - 成員 ID、姓名、必要出席標記、解析及人工新增的時段。
-- 原始訊息、發言者、來源、發送時間、參考日及解析提醒。
+- 原始訊息、發言者、來源、發送時間、參考日、逐句語意事實及解析提醒。
+- 最近一次分析的原始貼上文字、相對日期參考日與解析上下文指紋；不含活動時長，讓只改時長時能保留已確認判讀並重新計算結果。
 - 建立及更新時間。
 
 區間時間是 UTC epoch 毫秒；顯示時轉換至活動 IANA 時區。availability 用 `available`、`unavailable`、`possible` 加 `confirmed` 表示。解析來源字串追蹤對應原文或人工/CSV 來源。
 
 ## JSON 備份
 
-外層含 `format: youkongma-backup`、`schemaVersion: 1`、`exportedAt` 和完整活動陣列。還原前使用 Zod 驗證全部資料，遇到錯誤或不支援版號時不寫入部分內容。還原採活動 ID 覆蓋同 ID 資料、保留其他既有活動。
+外層含 `format: youkongma-backup`、`schemaVersion: 1`、`exportedAt` 和完整活動陣列。新欄位為可選，因此舊 V1.0.1 JSON 備份仍可讀取；新版備份會保存原始貼上內容、解析條件及已確認語意事實。還原前使用 Zod 驗證全部資料，遇到錯誤或不支援版號時不寫入部分內容。還原採活動 ID 覆蓋同 ID 資料、保留其他既有活動。
 
 備份含活動名稱、成員名稱、聊天原文及人工校對結果，應由使用者自行妥善保存。此版本沒有自動雲端同步。
 
@@ -24,4 +25,4 @@ Dexie 資料庫名稱 `youkongma-local`，版本 1，`events` 以活動 ID 為�
 
 ## 版本策略
 
-資料庫現為 v1、備份 schema v1。未來更改欄位需新增 Dexie version/migration，並以舊備份測試；目前沒有舊版正式資料，故無既存升級 migration。
+資料庫仍為 v1，因為 IndexedDB object store 與索引未變，只在既有紀錄加入可選屬性，無需改寫舊資料。舊 V1.0.1 紀錄仍可載入；缺少分析上下文時，應用會停用舊結果並要求重新分析，避免把無法追溯的判讀當成最新結果。備份 schema 維持 v1 並向後相容。未來若改變 object store／索引或要求必填欄位，才新增 Dexie version/migration，並以舊資料與舊備份測試。

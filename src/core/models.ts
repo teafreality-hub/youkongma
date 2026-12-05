@@ -39,6 +39,9 @@ export const EventSchema = z.object({
   requiredParticipantIds: z.array(z.string()),
   participants: z.array(ParticipantSchema),
   messages: z.array(SourceMessageSchema),
+  analysisInput: z.string().optional(),
+  analysisReferenceDate: z.string().date().optional(),
+  analysisContextKey: z.string().optional(),
   createdAt: z.number().finite(),
   updatedAt: z.number().finite()
 }).refine((event) => event.endDate >= event.startDate, { message: 'endDate must be on or after startDate' })
