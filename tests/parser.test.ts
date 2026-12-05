@@ -62,11 +62,13 @@ describe('Chinese availability parser', () => {
     expect(result.intervals).toHaveLength(1);
   });
 
-  it('does not treat a correction or another person reference as confirmed without a clear target', async () => {
+  it('uses a clear local correction and leaves an unresolved person reference pending', async () => {
     const parser = await parserPromise;
     const correction = parser.parseAvailability('12/6 下午2點到5點可以，喔不對，下午3點到4點才行', options);
     const reference = parser.parseAvailability('12/6 我跟阿明一樣', options);
-    expect(correction.issues.some((issue: { code: string }) => issue.code === 'correction-review')).toBe(true);
+    expect(correction.issues.some((issue: { code: string }) => issue.code === 'correction-review')).toBe(false);
+    expect(correction.intervals).toHaveLength(1);
+    expect(correction.intervals[0]).toMatchObject({ start: DateTime.fromISO('2026-12-06T15:00', { zone: options.timeZone }).toMillis(), end: DateTime.fromISO('2026-12-06T16:00', { zone: options.timeZone }).toMillis(), status: 'available', confirmed: true });
     expect(reference.intervals).toHaveLength(0);
     expect(reference.issues.some((issue: { code: string }) => issue.code === 'unresolved-reference')).toBe(true);
   });

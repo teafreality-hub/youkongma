@@ -25,6 +25,7 @@ export type ParseResult = {
 export type SemanticFact = {
   participantId?: string;
   participantName?: string;
+  sourceMessageId?: string;
   source: string;
   sourceSpan: { start: number; end: number };
   dateScope: string[];
@@ -33,6 +34,19 @@ export type SemanticFact = {
   end?: number;
   maxDurationMinutes?: number;
   certainty: 'explicit' | 'contextual' | 'confirmed' | 'unresolved';
+  unresolvedFields: string[];
+};
+
+export type UnresolvedQuestion = {
+  sourceMessageId: string;
+  participantId: string;
+  participantName: string;
+  sourceText: string;
+  code: string;
+  message: string;
+  dateScope: string[];
+  start?: number;
+  end?: number;
   unresolvedFields: string[];
 };
 

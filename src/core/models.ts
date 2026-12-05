@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AvailabilityIntervalSchema } from './schemas';
+import { AvailabilityIntervalSchema, SemanticFactSchema } from './schemas';
 
 const ParticipantSchema = z.object({
   id: z.string().min(1),
@@ -16,7 +16,8 @@ const SourceMessageSchema = z.object({
   source: z.string().optional(),
   sentAt: z.number().finite().optional(),
   referenceDate: z.string().optional(),
-  issues: z.array(z.object({ code: z.string(), message: z.string(), source: z.string(), severity: z.enum(['review', 'error']) })).optional()
+  issues: z.array(z.object({ code: z.string(), message: z.string(), source: z.string(), severity: z.enum(['review', 'error']) })).optional(),
+  facts: z.array(SemanticFactSchema).optional()
 });
 
 const TimeZoneSchema = z.string().min(1).refine((value) => {

@@ -297,7 +297,7 @@ function parseAvailabilityLegacy(text: string, options: ParserOptions): LegacyPa
   issues.push(...timeResult.issues);
 
   const possible = /可能|也許|或許|應該可以|应该可以|看情況|看情况|不確定|不确定/.test(normalized);
-  const available = /有空|(?<!不)可以|都行|方便|有時間|有时间|可參加|可参加|沒問題|没问题|能去|能參加|能参加|能配合|有檔期|有档期|\bavailable\b/i.test(normalized);
+  const available = /有空|(?<!不)可以|都行|才行|方便|有時間|有时间|可參加|可参加|沒問題|没问题|能去|能參加|能参加|能配合|有檔期|有档期|\bavailable\b/i.test(normalized);
   const unavailable = /沒空|没空|不可以|不行|不方便|有事|無法|无法|不能|沒辦法|没办法/.test(normalized);
   const only = dateExtraction.onlyWeekday;
   const except = dateExtraction.exceptWeekday;
@@ -525,31 +525,33 @@ function dateForDayNumber(day: number, options: ParserOptions): string[] {
 
 function analyzeDateException(text: string, context: ParseContext): ParseResult | undefined {
   const match = /(?:目前)?\s*(\d{1,2})(?:日|號|号)?\s*(?:不行|沒空|没空|不可以|不能|不方便)\s*(?:，|,|；|;|\s)+\s*(\d{1,2})[.．點点]\s*(?:以後|以後|後|后)\s*(?:都可以|都行|可以|有空)?/u.exec(text);
-  if (!match) return undefined;
-  const blockedDates = dateForDayNumber(Number(match[1]), context);
+  const excludedDay = match?.[1]
+    ?? /(?:除了|除)\s*(\d{1,2})(?:日|號|号)?\s*(?:(?:以外|之外)[,，\s]*)?(?:(?:其餘|其余|其他|剩下的)?\s*(?:日期|日子)?\s*)?都(?:可以|行)/u.exec(text)?.[1]
+    ?? /(\d{1,2})(?:日|號|号)?\s*(?:不行|沒空|没空|不可以|不能|不方便)[,，\s]+(?:其餘|其余|其他|剩下的)(?:日期|日子)?\s*都(?:可以|行)/u.exec(text)?.[1];
+  if (!excludedDay) return undefined;
+  const blockedDates = dateForDayNumber(Number(excludedDay), context);
   if (blockedDates.length !== 1) return undefined;
-  const hourText = Number(match[2]);
-  const time = timeAfterOne(`${hourText}點後`, context);
-  if (time.unresolved || time.hour === undefined) {
+  const intervals: AvailabilityInterval[] = [];
+  const unavailable = intervalFor(blockedDates[0]!, 0, 1440, context.timeZone);
+  if (unavailable) intervals.push({ ...unavailable, status: 'unavailable', confirmed: true, source: text });
+  const startMinute = match ? timeAfterOne(`${Number(match[2])}點後`, context) : { hour: context.dayWindow.startMinute, unresolved: false };
+  if (startMinute.unresolved || startMinute.hour === undefined) {
     const issue: ParseIssue = { code: 'ambiguous-meridiem', message: '「1點後」可能是凌晨或下午，請先確認。', source: text, severity: 'review' };
     const fact: SemanticFact = {
-      ...(context.participantName ? { participantName: context.participantName } : {}), source: text,
+      ...(context.participantId ? { participantId: context.participantId } : {}),
+      ...(context.participantName ? { participantName: context.participantName } : {}),
+      source: text,
       sourceSpan: { start: 0, end: text.length }, dateScope: listDates(context), status: 'possible', certainty: 'unresolved', unresolvedFields: ['startTime']
     };
     return { intervals: [], issues: [issue], facts: [fact] };
   }
-  const unavailable = intervalFor(blockedDates[0]!, 0, 1440, context.timeZone);
-  const intervals: AvailabilityInterval[] = unavailable ? [{ ...unavailable, status: 'unavailable', confirmed: true, source: text }] : [];
+  const start = match ? startMinute.hour * 60 : context.dayWindow.startMinute;
   for (const date of listDates(context)) {
     if (date === blockedDates[0]) continue;
-    const available = intervalFor(date, time.hour * 60, context.dayWindow.endMinute, context.timeZone);
+    const available = intervalFor(date, start, context.dayWindow.endMinute, context.timeZone);
     if (available) intervals.push({ ...available, status: 'available', confirmed: true, source: text });
   }
-  return {
-    intervals,
-    issues: [],
-    facts: intervals.map((interval) => factForInterval(interval, context, text, { start: 0, end: text.length }))
-  };
+  return { intervals, issues: [], facts: intervals.map((interval) => factForInterval(interval, context, text, { start: 0, end: text.length })) };
 }
 
 /** Analyze availability in the selected range, retaining unresolved facts for review. */
@@ -561,6 +563,22 @@ export function analyzeAvailability(text: string, context: ParseContext): ParseR
   }
 
   const normalized = normalize(source);
+  const correctionMarker = /(?:喔不對|哦不对|更正|不對|不对|改成|我改)/u.exec(normalized);
+  if (correctionMarker?.index !== undefined) {
+    const correction = normalized.slice(correctionMarker.index + correctionMarker[0].length).replace(/^[,，;；\s]+/u, '').trim();
+    const reference = dateToken(normalized.slice(0, correctionMarker.index));
+    const clearCorrection = /(?:\d|早上|上午|中午|下午|晚上|傍晚).*(?:到|至|~|-|以前|之前|後|后)/u.test(correction)
+      && /有空|可以|方便|才行|不行|沒空|没空|有事|不能|不方便/u.test(correction)
+      && !/可能|不確定|不确定|看情況|看情况/u.test(correction);
+    if (clearCorrection && (reference || context.referenceDate)) {
+      const corrected = analyzeAvailability(`${reference ? `${reference} ` : ''}${correction}`, context);
+      return {
+        intervals: corrected.intervals.map((interval) => ({ ...interval, source })),
+        issues: corrected.issues,
+        facts: corrected.facts.map((fact) => ({ ...fact, source, sourceSpan: { start: 0, end: source.length } }))
+      };
+    }
+  }
   const exception = analyzeDateException(normalized, context);
   if (exception) return exception;
 

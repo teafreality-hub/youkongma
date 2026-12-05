@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DateTime } from 'luxon';
 import { ingestTranscript } from '../src/core/ingest';
 import type { EventRecord } from '../src/core/models';
 
@@ -17,10 +18,12 @@ describe('chat reply ingestion', () => {
     expect(result.participants[0]!.availability.map((interval) => [interval.start, interval.end])).toHaveLength(2);
   });
 
-  it('keeps a prior reply out of confirmed attendance when a later reply explicitly corrects it', () => {
+  it('replaces only the prior reply targeted by a clear later correction', () => {
     const result = ingestTranscript(event(), '小林：2026/12/06 下午2點到4點有空\n小林：更正，我下午3點到4點才有空', '2026-12-06');
-    expect(result.issues.some((issue) => issue.code === 'correction-review')).toBe(true);
-    expect(result.participants[0]!.availability.every((interval) => !interval.confirmed || interval.status !== 'available')).toBe(true);
+    expect(result.issues.some((issue) => issue.code === 'correction-review')).toBe(false);
+    expect(result.participants[0]!.availability).toHaveLength(1);
+    expect(result.participants[0]!.availability[0]).toMatchObject({ status: 'available', confirmed: true });
+    expect(result.participants[0]!.availability[0]!.start).toBeGreaterThan(DateTime.fromISO('2026-12-06T14:00', { zone: 'Asia/Taipei' }).toMillis());
   });
 
   it('isolates contradictory overlap for human review and preserves nonconflicting boundaries', () => {
