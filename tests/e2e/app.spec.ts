@@ -156,6 +156,83 @@ test('v2 compact workflow fits a mobile screen without horizontal scrolling', as
   expect(dimensions.scroll).toBe(dimensions.client);
 });
 
+test('uses the full selected day by default instead of a hidden 09:00–23:00 window', async ({ page }) => {
+  await page.goto('/');
+  await confirmActivity(page, '2026-12-21', '2026-12-21');
+  await expect(page.locator('.condition-summary')).toContainText('每日搜尋範圍：00:00–24:00');
+  await page.getByLabel('大家的空檔回覆').fill('小林：12/21 00:30到23:30有空');
+  await page.getByRole('button', { name: '找出符合時長的共同時段' }).click();
+  await expect(page.getByText(/活動需 2 小時，可開始時間 00:30–21:30/)).toBeVisible();
+});
+
+test('applies the visible daily search range to the exact match', async ({ page }) => {
+  await page.goto('/');
+  await confirmActivity(page, '2026-12-21', '2026-12-21');
+  await page.getByText('更多：成員校對、匯入、匯出與備份').click();
+  await page.getByText(/時區與每日搜尋範圍/).click();
+  await page.getByLabel('每日開始時間').fill('09:00');
+  await page.getByLabel('每日結束時間').fill('17:00');
+  await expect(page.locator('.condition-summary')).toContainText('每日搜尋範圍：09:00–17:00');
+  await page.getByRole('button', { name: '確認日期範圍與活動時長' }).click();
+  await page.getByLabel('大家的空檔回覆').fill('小林：12/21 08:00到19:00有空');
+  await page.getByRole('button', { name: '找出符合時長的共同時段' }).click();
+  await expect(page.getByText(/09:00–17:00/).first()).toBeVisible();
+  await expect(page.getByText(/活動需 2 小時，可開始時間 09:00–15:00/)).toBeVisible();
+});
+
+test('clips a cross-midnight daily search range to the selected activity dates', async ({ page }) => {
+  await page.goto('/');
+  await confirmActivity(page, '2026-12-21', '2026-12-21', '3 小時');
+  await page.getByText('更多：成員校對、匯入、匯出與備份').click();
+  await page.getByText(/時區與每日搜尋範圍/).click();
+  await page.getByLabel('每日開始時間').fill('22:00');
+  await page.getByLabel('允許時段跨午夜').check();
+  await page.getByLabel('每日結束時間').fill('02:00');
+  await page.getByRole('button', { name: '確認日期範圍與活動時長' }).click();
+  await page.getByLabel('大家的空檔回覆').fill('甲：12/21 晚上10點到凌晨2點有空\n乙：12/21 晚上10點到凌晨2點可以');
+  await page.getByRole('button', { name: '找出符合時長的共同時段' }).click();
+
+  await expect(page.getByText('確認後目前沒有足夠長的全員共同空檔。')).toBeVisible();
+  await expect(page.locator('.matching-window')).toHaveCount(0);
+
+  await page.getByLabel('活動結束日期').fill('2026-12-22');
+  await page.getByRole('button', { name: '確認日期範圍與活動時長' }).click();
+  await page.getByRole('button', { name: '找出符合時長的共同時段' }).click();
+  await expect(page.locator('.matching-window')).toHaveCount(1);
+  await expect(page.getByText(/活動需 3 小時，可開始時間 22:00–23:00/)).toBeVisible();
+});
+
+test('verifies the three screenshot phrases and 120/300/301-minute results in the app', async ({ page }) => {
+  await page.goto('/');
+  await confirmActivity(page, '2026-12-21', '2026-12-31');
+  await page.getByLabel('大家的空檔回覆').fill([
+    '甲：12月以下日期21,23,25,26,27,28,29,30 的中午11:00~18:00都行',
+    '乙：22,23,24,25,27下午到晚上都可以',
+    '丙：目前31不行 1.後都可以'
+  ].join('\n'));
+  await page.getByRole('button', { name: '找出符合時長的共同時段' }).click();
+  await expect(page.getByRole('heading', { name: '待確認內容 · 2 則' })).toBeVisible();
+  await expect(page.getByText(/已識別日期：12\/22、12\/23、12\/24、12\/25、12\/27/)).toBeVisible();
+
+  await page.getByLabel('確認開始時間').nth(0).fill('13:00');
+  await page.getByLabel('確認結束時間').nth(0).fill('23:00');
+  await page.getByRole('button', { name: '確認此時段' }).nth(0).click();
+  await page.getByLabel('確認開始時間').fill('13:00');
+  await page.getByLabel('確認結束時間').fill('24:00');
+  await page.getByRole('button', { name: '確認此時段' }).click();
+
+  await expect(page.getByRole('heading', { name: /待確認內容/ })).toHaveCount(0);
+  await expect(page.locator('.matching-window')).toHaveCount(3);
+  await expect(page.getByText(/活動需 2 小時，可開始時間 13:00–16:00/)).toHaveCount(3);
+
+  await page.getByLabel('活動時長（小時）').fill('5');
+  await page.getByRole('button', { name: '確認日期範圍與活動時長' }).click();
+  await expect(page.getByText(/活動需 5 小時，可開始時間 13:00–13:00/)).toHaveCount(3);
+  await page.getByLabel('活動時長（分鐘）').fill('1');
+  await page.getByRole('button', { name: '確認日期範圍與活動時長' }).click();
+  await expect(page.getByText('確認後目前沒有足夠長的全員共同空檔。')).toBeVisible();
+});
+
 test('shows the concise date-duration-paste guide and creator links', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveTitle('有空嗎｜設定時長，找共同空檔');
@@ -175,6 +252,30 @@ test('shows the concise date-duration-paste guide and creator links', async ({ p
   await expect(page.getByText('茶茶茶Bass', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: '茶茶茶Bass 的 Bilibili 主頁' })).toHaveAttribute('href', 'https://space.bilibili.com/324972877');
   await expect(page.getByRole('link', { name: '茶茶茶Bass 的 YouTube 主頁' })).toHaveAttribute('href', 'https://www.youtube.com/@TeaaaBass');
+});
+
+test('exports the selected exact start time as an activity of the configured duration', async ({ page }) => {
+  await page.goto('/');
+  await confirmActivity(page, '2026-12-21', '2026-12-21');
+  await page.getByLabel('大家的空檔回覆').fill('甲：12/21 13:00到18:00有空\n乙：12/21 13:00到18:00可以');
+  await page.getByRole('button', { name: '找出符合時長的共同時段' }).click();
+  await expect(page.getByText(/可開始時間 13:00–16:00/)).toBeVisible();
+  await page.getByText('更多：成員校對、匯入、匯出與備份').click();
+  await page.getByText('選擇開始時間並加入行事曆').click();
+  await page.getByLabel('選擇共同時段').selectOption({ index: 1 });
+  const start = page.getByLabel('活動開始時間（Asia/Taipei）');
+  await expect(start).toHaveAttribute('min', '2026-12-21T13:00');
+  await expect(start).toHaveAttribute('max', '2026-12-21T16:00');
+  await start.fill('2026-12-21T16:01');
+  await expect(page.getByRole('button', { name: '下載所選時段行事曆' })).toBeDisabled();
+  await start.fill('2026-12-21T15:07');
+  await expect(page.getByRole('button', { name: '下載所選時段行事曆' })).toBeEnabled();
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: '下載所選時段行事曆' }).click();
+  const path = await (await downloadPromise).path();
+  const ics = await readFile(path!, 'utf8');
+  expect(ics).toContain('DTSTART:20261221T070700Z');
+  expect(ics).toContain('DTEND:20261221T090700Z');
 });
 
 test('pastes replies and lists only the exact all-person overlap', async ({ page }) => {

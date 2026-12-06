@@ -6,6 +6,8 @@
 
 ## 使用方式
 
+手機瀏覽器安裝、貼上流程、疑義確認、行事曆匯出與本機備份步驟見 [`docs/V2_MOBILE_GUIDE.md`](docs/V2_MOBILE_GUIDE.md)。
+
 1. 選擇活動開始與結束日期，設定活動需要持續多久，再按「確認日期範圍與活動時長」。時長支援 5 分鐘至 24 小時。
 2. 貼上逐人回覆或聊天紀錄。建議保留姓名、日期、明確起訖時間；可按「填入範例」查看格式。
 3. 按「找出符合時長的共同時段」。結果會列出全員共同空檔及活動合法開始時間；不確定的內容須先確認，不能直接算成有空。
@@ -46,6 +48,7 @@ npm run licenses
 - [`docs/PRODUCT_SPEC.md`](docs/PRODUCT_SPEC.md)：產品範圍與行為。
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)：模組、資料流與 PWA。
 - [`docs/PARSING_RULES.md`](docs/PARSING_RULES.md)：中文語句解析及保守處理原則。
+- [`docs/V2_MOBILE_GUIDE.md`](docs/V2_MOBILE_GUIDE.md)：手機安裝、操作、校對、行事曆和備份。
 - [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md)：IndexedDB、備份和匯出格式。
 - [`docs/OPEN_SOURCE_RESEARCH.md`](docs/OPEN_SOURCE_RESEARCH.md)：候選開源工具和授權查核。
 - [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)：鎖定依賴及授權清單。

@@ -22,7 +22,9 @@ describe('availability workload', () => {
         requiredParticipantIds: []
       }).length;
     }
+    const elapsedMs = performance.now() - startedAt;
+    console.info(`PERFORMANCE_BENCHMARK=${JSON.stringify({ node: process.version, platform: process.platform, arch: process.arch, participants: 50, days: 31, stepMinutes: 15, candidateCount: candidates, elapsedMs: Number(elapsedMs.toFixed(2)), thresholdMs: 500 })}`);
     expect(candidates).toBeGreaterThan(1000);
-    expect(performance.now() - startedAt).toBeLessThan(500);
+    expect(elapsedMs).toBeLessThan(500);
   });
 });

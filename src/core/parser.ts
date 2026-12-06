@@ -297,7 +297,10 @@ function parseAvailabilityLegacy(text: string, options: ParserOptions): LegacyPa
   issues.push(...timeResult.issues);
 
   const possible = /可能|也許|或許|應該可以|应该可以|看情況|看情况|不確定|不确定/.test(normalized);
-  const available = /有空|(?<!不)可以|都行|才行|方便|有時間|有时间|可參加|可参加|沒問題|没问题|能去|能參加|能参加|能配合|有檔期|有档期|\bavailable\b/i.test(normalized);
+  const positiveText = normalized.replace(/不(?:可以|行|方便|能)|不能|沒(?:空|辦法)|没(?:空|办法)|無法|无法|有事/gu, ' ');
+  const available = /有空|可以|都行|皆可|均可|才行|方便|有時間|有时间|可參加|可参加|沒問題|没问题|能去|能參加|能参加|能配合|有檔期|有档期|(?:\bOK\b|(?<=\d)OK\b|\bavailable\b|(?<=\d)available\b)/i.test(positiveText)
+    || /(?<=\d)(?:可|能)(?=$|[\s,.!?，。])/u.test(positiveText)
+    || /(?:^|[\s,，])(?:可|能)(?=$|[\s,.!?，。])/u.test(positiveText);
   const unavailable = /沒空|没空|不可以|不行|不方便|有事|無法|无法|不能|沒辦法|没办法/.test(normalized);
   const only = dateExtraction.onlyWeekday;
   const except = dateExtraction.exceptWeekday;
@@ -415,6 +418,26 @@ function expandMonthDateList(text: string): string[] | undefined {
   const days = match[3]!.match(/\d{1,2}/g) ?? [];
   if (month < 1 || month > 12 || days.length < 2) return undefined;
   return days.map((day) => `${prefix}${year}${month}/${Number(day)} ${suffix}`.trim());
+}
+
+type BareDayList = { statements: string[]; unresolvedDays: number[]; resolvedDates: string[] };
+
+function expandBareDayList(text: string, context: ParseContext): BareDayList | undefined {
+  if (/\d{1,2}\s*[/-]\s*\d{1,2}|\d{1,2}\s*月|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/iu.test(text)) return undefined;
+  const match = /(?<!\d)(\d{1,2}(?:\s*[,，、]\s*\d{1,2})+)(?:\s*(?:日|號|号))?/u.exec(text);
+  if (!match || match.index === undefined) return undefined;
+  const days = (match[1]!.match(/\d{1,2}/g) ?? []).map(Number);
+  const resolvedDates: string[] = [];
+  const unresolvedDays: number[] = [];
+  for (const day of days) {
+    const matches = dateForDayNumber(day, context);
+    if (matches.length === 1) resolvedDates.push(matches[0]!);
+    else unresolvedDays.push(day);
+  }
+  const prefix = text.slice(0, match.index);
+  const suffix = text.slice(match.index + match[0].length).trim();
+  const statements = [...new Set(resolvedDates)].map((date) => `${prefix}${date} ${suffix}`.trim());
+  return { statements, unresolvedDays: [...new Set(unresolvedDays)], resolvedDates: [...new Set(resolvedDates)] };
 }
 
 function listDates(options: ParserOptions): string[] {
@@ -590,15 +613,21 @@ export function analyzeAvailability(text: string, context: ParseContext): ParseR
   if (exception) return exception;
 
   const monthList = expandMonthDateList(normalized);
-  const statements = monthList ?? [normalized];
-  if (statements.every(ambiguousDaypart)) {
-    const dates = [...new Set(statements.flatMap((statement) => datesForFact(statement.replace(/^.*?[:：]\s*(?=\d{1,2}[/-])/u, ''), context)))];
-    const issue: ParseIssue = {
+  const bareDayList = monthList ? undefined : expandBareDayList(normalized, context);
+  const statements = monthList ?? bareDayList?.statements ?? [normalized];
+  if (statements.length > 0 && statements.every(ambiguousDaypart)) {
+    const dates = [...new Set(statements.flatMap((statement) => datesForFact(statement.replace(/^[^0-9:：\r\n][^:：\r\n]{0,20}[:：]\s*/u, ''), context)))];
+    const issues: ParseIssue[] = [{
       code: 'ambiguous-daypart-range',
       message: '「下午到晚上」缺少明確的開始與結束時間，請補上時間後再計入。',
       source,
       severity: 'review'
-    };
+    }];
+    const unresolvedFields = ['startTime', 'endTime'];
+    if (bareDayList?.unresolvedDays.length) {
+      issues.push({ code: 'ambiguous-date-list', message: `日期 ${bareDayList.unresolvedDays.join('、')} 在所選範圍內不唯一，請補上月份。`, source, severity: 'review' });
+      unresolvedFields.push('date');
+    }
     const fact: SemanticFact = {
       ...(context.participantId ? { participantId: context.participantId } : {}),
       ...(context.participantName ? { participantName: context.participantName } : {}),
@@ -607,9 +636,9 @@ export function analyzeAvailability(text: string, context: ParseContext): ParseR
       dateScope: dates,
       status: 'possible',
       certainty: 'unresolved',
-      unresolvedFields: ['startTime', 'endTime']
+      unresolvedFields
     };
-    return { intervals: [], issues: [issue], facts: [fact] };
+    return { intervals: [], issues, facts: [fact] };
   }
 
   const clauses = statements.flatMap(splitClauses);
@@ -639,6 +668,16 @@ export function analyzeAvailability(text: string, context: ParseContext): ParseR
       });
     }
     facts.push(...issueFacts(parsed.issues, clause, context));
+  }
+  if (bareDayList?.unresolvedDays.length) {
+    const issue: ParseIssue = { code: 'ambiguous-date-list', message: `日期 ${bareDayList.unresolvedDays.join('、')} 在所選範圍內不唯一，請補上月份。`, source, severity: 'review' };
+    issues.push(issue);
+    facts.push({
+      ...(context.participantId ? { participantId: context.participantId } : {}),
+      ...(context.participantName ? { participantName: context.participantName } : {}),
+      source, sourceSpan: { start: 0, end: source.length }, dateScope: bareDayList.resolvedDates,
+      status: 'possible', certainty: 'unresolved', unresolvedFields: ['date']
+    });
   }
   const uniqueIssues = [...new Map(issues.map((issue) => [`${issue.code}:${issue.message}:${issue.source}`, issue])).values()];
   const uniqueIntervals = [...new Map(intervals.map((interval) => [`${interval.start}:${interval.end}:${interval.status}:${interval.confirmed}`, interval])).values()];

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { CalendarDays, Check, ClipboardCopy, Download, FileUp, Plus, Trash2 } from 'lucide-react';
 import { DateTime } from 'luxon';
-import type { ParseIssue, ParticipantSchedule, SemanticFact, UnresolvedQuestion } from './core/types';
+import type { MatchingWindow, ParseIssue, ParticipantSchedule, SemanticFact, UnresolvedQuestion } from './core/types';
 import { ingestTranscript, type IngestTranscriptResult } from './core/ingest';
 import { EventSchema, type EventRecord, type ParticipantRecord, type SourceMessageRecord } from './core/models';
 import { findMatchingWindows } from './core/common-availability';
+import { buildDailySearchWindows } from './core/daily-search-windows';
 import { createBackup, parseBackup } from './storage/backup';
 import { clearAllEvents, deleteEvent, listEvents, saveEvent } from './storage/db';
 import { parseAvailabilityTable } from './import-export/table';
@@ -19,7 +20,7 @@ function newEvent(): EventRecord {
     id: crypto.randomUUID(), title: '有空嗎', startDate: today,
     endDate: DateTime.fromISO(today, { zone: 'UTC' }).plus({ days: 7 }).toISODate()!,
     timeZone: zone, durationMinutes: 120, stepMinutes: 15,
-    dayWindow: { startMinute: 540, endMinute: 1380 }, allowCrossMidnight: false,
+    dayWindow: { startMinute: 0, endMinute: 1440 }, allowCrossMidnight: false,
     requiredParticipantIds: [], participants: [], messages: [], createdAt: Date.now(), updatedAt: Date.now()
   };
 }
@@ -39,6 +40,20 @@ function timeLabel(value: number, timeZone: string) {
 
 function dateTimeLabel(value: number, timeZone: string) {
   return DateTime.fromMillis(value, { zone: timeZone }).toFormat('M/d (ccc)');
+}
+
+function dateTimeInputValue(value: number, timeZone: string) {
+  return DateTime.fromMillis(value, { zone: timeZone }).toFormat("yyyy-MM-dd'T'HH:mm");
+}
+
+function parseDateTimeInput(value: string, timeZone: string): number | undefined {
+  const parsed = DateTime.fromISO(value, { zone: timeZone, setZone: true });
+  if (!parsed.isValid || parsed.getPossibleOffsets().length !== 1 || parsed.toFormat("yyyy-MM-dd'T'HH:mm") !== value) return undefined;
+  return parsed.toMillis();
+}
+
+function matchingWindowId(window: MatchingWindow): string {
+  return `${window.start}-${window.end}`;
 }
 
 function semanticContextKey(event: EventRecord, referenceDate = '') {
@@ -137,6 +152,8 @@ function App() {
   const [analysisSnapshot, setAnalysisSnapshot] = useState('');
   const [questions, setQuestions] = useState<UnresolvedQuestion[]>([]);
   const [questionTimes, setQuestionTimes] = useState<Record<string, { start: string; end: string }>>({});
+  const [calendarWindowId, setCalendarWindowId] = useState('');
+  const [calendarStartTimes, setCalendarStartTimes] = useState<Record<string, string>>({});
   const [reviewIssues, setReviewIssues] = useState<ParseIssue[]>([]);
   const [notice, setNotice] = useState('資料只儲存在這部裝置的瀏覽器中。');
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -194,8 +211,6 @@ function App() {
   const matchingWindows = useMemo(() => {
     const current = event;
     if (!current || !hasAnalyzed || stale || !totalDuration || !rangeValid) return [];
-    const start = DateTime.fromISO(current.startDate, { zone: current.timeZone }).startOf('day').toMillis();
-    const end = DateTime.fromISO(current.endDate, { zone: current.timeZone }).plus({ days: 1 }).startOf('day').toMillis();
     const participants = current.participants.map((person): ParticipantSchedule => ({
       id: person.id,
       name: person.name,
@@ -208,10 +223,14 @@ function App() {
         ...(interval.maxDurationMinutes === undefined ? {} : { maxDurationMinutes: interval.maxDurationMinutes })
       }))
     }));
-    return findMatchingWindows(participants, {
-      window: { start, end }, durationMs: totalDuration * 60_000,
-      requiredParticipantIds: current.requiredParticipantIds
-    });
+    const windows: MatchingWindow[] = [];
+    for (const window of buildDailySearchWindows(current, current.dayWindow)) {
+      windows.push(...findMatchingWindows(participants, {
+        window, durationMs: totalDuration * 60_000,
+        requiredParticipantIds: current.requiredParticipantIds
+      }));
+    }
+    return windows;
   }, [event, hasAnalyzed, stale, totalDuration, rangeValid]);
 
   if (!event && hasCleared) return <main className="page-shell cleared-page"><section className="panel"><p className="eyebrow">本機資料</p><h1>統計資料已清除</h1><p className="muted">這部裝置上的統計內容、貼上文字和校對結果都已移除。</p><button className="button primary" onClick={async () => { const created = newEvent(); await saveEvent(created); setEvents([created]); setEvent(created); setHasCleared(false); setSetupConfirmed(false); setHasAnalyzed(false); setTranscript(''); }}><Plus size={17} />開始新統計</button></section></main>;
@@ -219,6 +238,17 @@ function App() {
 
   const currentEvent = event;
   const validForAnalysis = setupConfirmed && rangeValid && totalDuration !== undefined && transcript.trim().length > 0;
+  const selectedCalendarWindowId = matchingWindows.some((window) => matchingWindowId(window) === calendarWindowId)
+    ? calendarWindowId
+    : matchingWindows[0] ? matchingWindowId(matchingWindows[0]) : '';
+  const selectedCalendarWindow = matchingWindows.find((window) => matchingWindowId(window) === selectedCalendarWindowId);
+  const selectedCalendarStartText = selectedCalendarWindow
+    ? calendarStartTimes[selectedCalendarWindowId] ?? dateTimeInputValue(selectedCalendarWindow.legalStartBounds.earliest, currentEvent.timeZone)
+    : '';
+  const selectedCalendarStart = parseDateTimeInput(selectedCalendarStartText, currentEvent.timeZone);
+  const selectedCalendarStartIsValid = Boolean(selectedCalendarWindow && selectedCalendarStart !== undefined
+    && selectedCalendarStart >= selectedCalendarWindow.legalStartBounds.earliest
+    && selectedCalendarStart <= selectedCalendarWindow.legalStartBounds.latest);
 
   const updateEvent = (partial: Partial<EventRecord>) => setEvent((current) => current ? { ...current, ...partial, updatedAt: Date.now() } : current);
 
@@ -308,7 +338,7 @@ function App() {
       return;
     }
     const startMinute = parseClock(times.start);
-    const endMinute = parseClock(times.end);
+    const endMinute = times.end === '24:00' ? 1440 : parseClock(times.end);
     if (startMinute === undefined || endMinute === undefined || (endMinute <= startMinute && !current.allowCrossMidnight)) {
       setNotice('請確認時間格式，結束時間必須晚於開始時間。');
       return;
@@ -439,12 +469,11 @@ function App() {
     saveFile('有空嗎-完全符合時段.txt', buildMatchingWindowsText(matchingWindows, totalDuration, current.startDate, current.endDate, current.participants, current.timeZone), 'text/plain;charset=utf-8');
   }
 
-  function downloadFirstCalendar() {
-    const first = matchingWindows[0];
+  function downloadSelectedCalendar() {
+    const selected = selectedCalendarWindow;
     const current = event;
-    if (!first || totalDuration === undefined || !current) return;
-    const start = first.legalStartBounds.earliest;
-    saveFile('有空嗎-第一個符合時段.ics', buildIcs(current.title, start, start + totalDuration * 60_000, current.timeZone, current.participants.map((person) => person.name).join('、')), 'text/calendar;charset=utf-8');
+    if (!selected || !selectedCalendarStartIsValid || selectedCalendarStart === undefined || totalDuration === undefined || !current || stale) return;
+    saveFile('有空嗎-所選活動時段.ics', buildIcs(current.title, selectedCalendarStart, selectedCalendarStart + totalDuration * 60_000, current.timeZone, current.participants.map((person) => person.name).join('、')), 'text/calendar;charset=utf-8');
   }
 
   return <main className="page-shell compact-shell">
@@ -464,6 +493,7 @@ function App() {
         <label className="field">活動開始日期<input type="date" aria-label="活動開始日期" value={event.startDate} onChange={(e) => { updateEvent({ startDate: e.target.value }); setSetupConfirmed(false); }} /></label>
         <label className="field">活動結束日期<input type="date" aria-label="活動結束日期" value={event.endDate} onChange={(e) => { updateEvent({ endDate: e.target.value }); setSetupConfirmed(false); }} /></label>
       </div>
+      <p className="condition-summary">每日搜尋範圍：{dailyWindowLabel(event)} · 時區 {event.timeZone}</p>
       <div className="duration-block">
         <div className="duration-presets" role="group" aria-label="常用活動時長">
           {[60, 120, 180].map((minutes) => <button className={`button outline ${totalDuration === minutes ? 'selected-preset' : ''}`} key={minutes} type="button" aria-pressed={totalDuration === minutes} onClick={() => setPreset(minutes)}>{minutes / 60} 小時</button>)}
@@ -511,7 +541,7 @@ function App() {
             {(question.unresolvedFields.includes('startTime') || question.unresolvedFields.includes('endTime')) && question.dateScope.length > 0 && question.participantId
               ? <div className="clarification-fields">
                 <label className="field">確認開始時間<input type="time" aria-label="確認開始時間" value={questionTimes[question.sourceMessageId]?.start ?? ''} onChange={(e) => setQuestionTimes((current) => ({ ...current, [question.sourceMessageId]: { start: e.target.value, end: current[question.sourceMessageId]?.end ?? '' } }))} /></label>
-                <label className="field">確認結束時間<input type="time" aria-label="確認結束時間" value={questionTimes[question.sourceMessageId]?.end ?? ''} onChange={(e) => setQuestionTimes((current) => ({ ...current, [question.sourceMessageId]: { start: current[question.sourceMessageId]?.start ?? '', end: e.target.value } }))} /></label>
+                <label className="field">確認結束時間<input type="text" inputMode="numeric" aria-label="確認結束時間" placeholder="例如 18:00 或 24:00" value={questionTimes[question.sourceMessageId]?.end ?? ''} onChange={(e) => setQuestionTimes((current) => ({ ...current, [question.sourceMessageId]: { start: current[question.sourceMessageId]?.start ?? '', end: e.target.value } }))} /></label>
                 <button className="button mini outline" type="button" onClick={() => confirmQuestion(question)}>確認此時段</button>
               </div>
               : <p className="muted small">請在原文補上明確日期與時段後重新分析；系統不會代替你猜測。</p>}
@@ -540,9 +570,16 @@ function App() {
           <label className="button outline upload-label"><Download size={16} />還原統計備份<input type="file" accept="application/json,.json" onChange={(e) => void restoreBackup(e.target.files?.[0])} /></label>
           <button className="button outline" type="button" disabled={!matchingWindows.length || stale} onClick={downloadMatchingText}>下載共同時段文字</button>
           <button className="button outline" type="button" disabled={!matchingWindows.length || stale} onClick={downloadMatchingCsv}>下載完全符合時段 CSV</button>
-          <button className="button outline" type="button" disabled={!matchingWindows.length || stale} onClick={downloadFirstCalendar}>下載第一個符合時段行事曆</button>
           <button className="button outline" type="button" onClick={() => saveFile('有空嗎-本機備份.json', createBackup([...events.filter((saved) => saved.id !== event.id), event]), 'application/json')}><Download size={16} />下載本機備份</button>
         </div>
+        {matchingWindows.length > 0 && <details className="more-section calendar-export"><summary>選擇開始時間並加入行事曆</summary><div className="field-grid">
+          <label className="field">選擇共同時段<select aria-label="選擇共同時段" value={selectedCalendarWindowId} onChange={(e) => setCalendarWindowId(e.target.value)}>
+            <option value="" disabled>選擇日期與共同空檔</option>
+            {matchingWindows.map((window) => <option value={matchingWindowId(window)} key={matchingWindowId(window)}>{dateTimeLabel(window.start, event.timeZone)} {timeLabel(window.start, event.timeZone)}–{timeLabel(window.end, event.timeZone)}；可開始 {timeLabel(window.legalStartBounds.earliest, event.timeZone)}–{timeLabel(window.legalStartBounds.latest, event.timeZone)}</option>)}
+          </select></label>
+          {selectedCalendarWindow && <label className="field">活動開始時間（{event.timeZone}）<input type="datetime-local" step="60" aria-label={`活動開始時間（${event.timeZone}）`} min={dateTimeInputValue(selectedCalendarWindow.legalStartBounds.earliest, event.timeZone)} max={dateTimeInputValue(selectedCalendarWindow.legalStartBounds.latest, event.timeZone)} value={selectedCalendarStartText} onChange={(e) => setCalendarStartTimes((current) => ({ ...current, [selectedCalendarWindowId]: e.target.value }))} /><small>可在完全空檔內任選開始時間；行事曆活動長度為 {totalDuration ? formatDuration(totalDuration) : '已設定時長'}。</small></label>}
+          <button className="button outline" type="button" disabled={!selectedCalendarStartIsValid || stale} onClick={downloadSelectedCalendar}><Download size={16} />下載所選時段行事曆</button>
+        </div></details>}
         {hasAnalyzed && <details className="more-section"><summary>成員空檔與手動修正</summary>
           <div className="participant-list">{event.participants.map((person) => <article className="participant-card" key={person.id}>
             <div className="participant-heading"><label className="field name-field">姓名<input value={person.name} onChange={(e) => updateEvent({ participants: event.participants.map((item) => item.id === person.id ? { ...item, name: e.target.value } : item) })} /></label><button className="icon-button danger" aria-label={`移除 ${person.name}`} onClick={() => updateEvent({ participants: event.participants.filter((item) => item.id !== person.id), requiredParticipantIds: event.requiredParticipantIds.filter((id) => id !== person.id) })}><Trash2 size={16} /></button></div>
@@ -561,12 +598,12 @@ function App() {
             <button className="button outline" type="submit"><Plus size={16} />新增空檔</button>
           </div></form>
         </details>}
-        <details className="more-section"><summary>時區與每日搜尋範圍</summary><div className="field-grid">
+        <details className="more-section"><summary>時區與每日搜尋範圍：{dailyWindowLabel(event)}</summary><div className="field-grid">
           <label className="field">顯示時區<input aria-label="顯示時區" value={event.timeZone} onChange={(e) => { updateEvent({ timeZone: e.target.value }); setSetupConfirmed(false); }} /><small>例如 Asia/Taipei。</small></label>
-          <label className="field">每日開始時間<input type="time" aria-label="每日開始時間" value={clockFromMinute(event.dayWindow.startMinute)} onChange={(e) => { const minute = parseClock(e.target.value); if (minute !== undefined) updateEvent({ dayWindow: { ...event.dayWindow, startMinute: minute } }); setSetupConfirmed(false); }} /></label>
-          <label className="field">每日結束時間<input type="time" aria-label="每日結束時間" value={clockFromMinute(event.dayWindow.endMinute)} onChange={(e) => { const minute = parseClock(e.target.value); if (minute !== undefined) updateEvent({ dayWindow: { ...event.dayWindow, endMinute: minute } }); setSetupConfirmed(false); }} /></label>
+          <label className="field">每日開始時間<input type="time" aria-label="每日開始時間" value={clockFromMinute(event.dayWindow.startMinute)} onChange={(e) => { const minute = parseClock(e.target.value); if (minute !== undefined && minute < event.dayWindow.endMinute) updateEvent({ dayWindow: { ...event.dayWindow, startMinute: minute } }); setSetupConfirmed(false); }} /></label>
+          <label className="field">每日結束時間<input type="text" inputMode="numeric" aria-label="每日結束時間" value={clockFromMinute(event.dayWindow.endMinute % 1440)} onChange={(e) => { const minute = parseDailyWindowEnd(e.target.value, event.dayWindow.startMinute, event.allowCrossMidnight); if (minute !== undefined && minute > event.dayWindow.startMinute) updateEvent({ dayWindow: { ...event.dayWindow, endMinute: minute } }); setSetupConfirmed(false); }} /><small>可填 24:00 表示當日結束；跨日請開啟下方選項。</small></label>
           <label className="field">相對日期參考日<input type="date" aria-label="相對日期參考日" value={referenceDate} onChange={(e) => { setReferenceDate(e.target.value); setSetupConfirmed(false); }} /></label>
-          <label className="check-field"><input type="checkbox" checked={event.allowCrossMidnight} onChange={(e) => { updateEvent({ allowCrossMidnight: e.target.checked }); setSetupConfirmed(false); }} />允許時段跨午夜</label>
+          <label className="check-field"><input type="checkbox" checked={event.allowCrossMidnight} onChange={(e) => { const enabled = e.target.checked; const currentEnd = event.dayWindow.endMinute; const nextEnd = enabled ? (currentEnd <= event.dayWindow.startMinute ? currentEnd + 1440 : currentEnd) : currentEnd > 1440 ? currentEnd % 1440 : currentEnd; if (!enabled && nextEnd <= event.dayWindow.startMinute) { setNotice('每日結束時間早於開始時間；請先調整每日範圍。'); return; } updateEvent({ allowCrossMidnight: enabled, dayWindow: { ...event.dayWindow, endMinute: nextEnd } }); setSetupConfirmed(false); }} />允許時段跨午夜</label>
         </div></details>
         {reviewIssues.length > 0 && <details className="more-section"><summary>解析細節與提醒（{reviewIssues.length}）</summary><ul className="review-details">{reviewIssues.map((issue, index) => <li key={`${issue.code}-${index}`}><b>{issue.message}</b><small>原文：{issue.source}</small></li>)}</ul></details>}
         <div className="more-row">
@@ -592,6 +629,19 @@ function parseClock(value: string): number | undefined {
 
 function clockFromMinute(minute: number): string {
   return `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+}
+
+function dailyWindowLabel(event: EventRecord): string {
+  const end = event.dayWindow.endMinute;
+  const endLabel = end === 1440 ? '24:00' : `${clockFromMinute(end % 1440)}${end > 1440 ? '（隔日）' : ''}`;
+  return `${clockFromMinute(event.dayWindow.startMinute)}–${endLabel}`;
+}
+
+function parseDailyWindowEnd(value: string, startMinute: number, allowCrossMidnight: boolean): number | undefined {
+  if (value === '24:00') return 1440;
+  const minute = parseClock(value);
+  if (minute === undefined) return undefined;
+  return minute <= startMinute && allowCrossMidnight ? minute + 1440 : minute;
 }
 
 function makeLocalTime(date: string, time: string, timeZone: string): number | undefined {

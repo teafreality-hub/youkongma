@@ -1,6 +1,6 @@
 # Third-party notices
 
-Generated from the locked dependency metadata in package-lock.json on 2026-12-05.
+Generated from the locked dependency metadata in package-lock.json on 2026-12-06.
 
 This table includes production and development dependencies, including transitive packages. License identifiers are copied from npm package metadata recorded in the lockfile; confirm the package license file before redistributing a modified package.
 

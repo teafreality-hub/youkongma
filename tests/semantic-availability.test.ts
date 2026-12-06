@@ -41,6 +41,14 @@ describe('contextual Chinese availability analysis', () => {
     }));
   });
 
+  it('expands a bare date list in the selected range even when the line has a speaker name', () => {
+    const result = analyzeAvailability('乙：22,23,24,25,27下午到晚上都可以', context);
+
+    expect(result.facts[0]?.dateScope).toEqual(['2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25', '2026-12-27']);
+    expect(result.issues.some((issue) => issue.code === 'ambiguous-daypart-range')).toBe(true);
+    expect(result.intervals).toHaveLength(0);
+  });
+
   it('understands the Taiwan dot-hour shorthand as one o’clock onward in the selected daytime window', () => {
     const result = analyzeAvailability('12/22 1.後都可以', context);
 
@@ -60,6 +68,31 @@ describe('contextual Chinese availability analysis', () => {
     expect(result.intervals).toContainEqual(expect.objectContaining({
       start: minutes('2026-12-31', 9), end: minutes('2026-12-31', 23), status: 'available', confirmed: true
     }));
+  });
+
+  it.each(['不方便', '不能參加', '不能参加'])('treats “%s” as a clear negative without a polarity conflict', (term) => {
+    const result = analyzeAvailability(`12/27 15:00到17:00${term}`, context);
+
+    expect(result.issues).toHaveLength(0);
+    expect(result.intervals).toContainEqual(expect.objectContaining({
+      start: minutes('2026-12-27', 15), end: minutes('2026-12-27', 17), status: 'unavailable', confirmed: true
+    }));
+  });
+
+  it.each(['OK', 'available'])('accepts a positive English response attached to the end time: %s', (term) => {
+    const result = analyzeAvailability(`12/29 13:00到15:30${term}`, context);
+
+    expect(result.issues).toHaveLength(0);
+    expect(result.intervals).toContainEqual(expect.objectContaining({
+      start: minutes('2026-12-29', 13), end: minutes('2026-12-29', 15) + 30 * 60_000, status: 'available', confirmed: true
+    }));
+  });
+
+  it.each(['皆可', '均可', '可', '能'])('accepts the concise availability ending “%s”', (term) => {
+    const result = analyzeAvailability(`12/29 13:00到15:30${term}`, context);
+
+    expect(result.issues).toHaveLength(0);
+    expect(result.intervals).toContainEqual(expect.objectContaining({ status: 'available', confirmed: true }));
   });
 
   it('blocks only an uncertain subrange within otherwise confirmed availability', () => {
