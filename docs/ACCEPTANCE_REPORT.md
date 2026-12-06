@@ -21,7 +21,7 @@
 | 本機資料、備份、匯出及離線 | 通過已列自動化流程 | `tests/e2e/app.spec.ts` |
 | 套件授權 | 105筆依賴、0筆需要人工查授權 | `npm run licenses`、`THIRD_PARTY_NOTICES.md` |
 | npm 安全公告 | 0項漏洞 | `npm audit --json`，critical/high/moderate/low/info皆0 |
-| GitHub Pages 公開部署 | 待推送及線上驗收後填入 | 不以本機測試代替公開部署證據 |
+| GitHub Actions／GitHub Pages | 部署提交 `c9ca482` 成功；公開頁和 JS 資源皆 HTTP 200 | [Actions 執行 #47589235600](https://github.com/teafreality-hub/youkongma/actions/runs/47589235600)、公開網址 |
 
 正式建置輸出 JavaScript 619.11 kB（gzip 191.32 kB）、CSS 18.29 kB（gzip 4.73 kB）、HTML 0.81 kB（gzip 0.55 kB）。Vite 對大於500 kB的未壓縮 JavaScript chunk 發出提示；本次未做程式碼分割。實測排程運算仍低於500ms門檻。此效能數字是 Windows 桌面 Node 測量，不代表實體手機速度。
 
@@ -52,7 +52,7 @@
 
 本次沒有新增依賴，鎖定依賴採 React／TypeScript／Vite 與既有 Luxon、Dexie、Zod 等套件。授權清單已重算，npm audit 回報0項漏洞。應用沒有後端、登入、雲端同步、付費 API 或語料外傳；原文、確認與備份留在目前裝置的瀏覽器中。
 
-公開部署授權已由使用者在先前對話明確提供。完成推送後，會在此記錄實際 GitHub Actions 執行結果、部署提交、公開頁面 HTTP 狀態與新版本內容驗收；部署成功前不宣稱公開頁已更新。
+已依使用者先前明確授權將 V2 推送到公開儲存庫 `teafreality-hub/youkongma` 的 `main`。GitHub Actions 執行 #47589235600 對提交 `c9ca482a873155e400f8e610bd868a9b47237e4d` 建置並部署成功。正式網址 <https://teafreality-hub.github.io/youkongma/> 與頁面引用的 JavaScript 資源均回應 HTTP 200；線上資源確認包含日期範圍、跨午夜與行事曆匯出介面。Actions 使用 Linux 建置，本機驗收為 Windows，因此兩端產生不同的雜湊檔名；這裡以成功部署的提交 SHA、公開 HTTP 狀態與線上功能文字驗證，不宣稱兩端建置檔逐位元相同。
 
 ## 未測及限制
 
