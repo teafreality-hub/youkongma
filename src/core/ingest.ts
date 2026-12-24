@@ -1,8 +1,9 @@
 import { DateTime } from 'luxon';
 import type { EventRecord, ParticipantRecord, SourceMessageRecord } from './models';
 import type { AvailabilityInterval, ParseIssue, SemanticFact, UnresolvedQuestion } from './types';
-import { parseChatTranscript } from './chat';
+import { parseChatTranscript, type ChatParseResult } from './chat';
 import { analyzeAvailability } from './parser';
+import { analyzeMemberClause, memberClauses, type MemberInput } from './member-input';
 
 export type IngestTranscriptResult = {
   participants: ParticipantRecord[];
@@ -18,6 +19,21 @@ export function ingestTranscript(event: EventRecord, input: string, referenceDat
     yearHint: Number(event.startDate.slice(0, 4)),
     ...(referenceDate ? { referenceDate } : {})
   });
+  return ingestMessages(event, chat, referenceDate, false);
+}
+
+export function ingestMemberReplies(event: EventRecord, members: MemberInput[], referenceDate?: string): IngestTranscriptResult {
+  const participants = members.map(({ id, name }) => ({ id, name: name.trim(), required: true, availability: [] }));
+  const chat: ChatParseResult = {
+    messages: members.flatMap((member) => memberClauses(member.text).map((text) => ({
+      participantName: member.name.trim(), text, source: text
+    }))),
+    issues: []
+  };
+  return ingestMessages({ ...event, participants, messages: [] }, chat, referenceDate, true);
+}
+
+function ingestMessages(event: EventRecord, chat: ChatParseResult, referenceDate: string | undefined, memberMode: boolean): IngestTranscriptResult {
   const issues = [...chat.issues];
   const facts: SemanticFact[] = [];
   const unresolvedQuestions: UnresolvedQuestion[] = [];
@@ -38,7 +54,7 @@ export function ingestTranscript(event: EventRecord, input: string, referenceDat
     const effectiveText = isCorrection && priorReply?.date && !/(?:20\d{2}[/-]\d{1,2}[/-]\d{1,2}|\d{1,2}[/-]\d{1,2}|\d{1,2}月\d{1,2})/u.test(message.text)
       ? `${priorReply.date} ${message.text}`
       : message.text;
-    const parsed = analyzeAvailability(effectiveText, {
+    const parsed = (memberMode ? analyzeMemberClause : analyzeAvailability)(effectiveText, {
       startDate: event.startDate,
       endDate: event.endDate,
       timeZone: event.timeZone,
@@ -66,6 +82,8 @@ export function ingestTranscript(event: EventRecord, input: string, referenceDat
         dateScope: [...new Set(unresolvedFacts.flatMap((fact) => fact.dateScope))],
         ...(unresolvedFacts.find((fact) => fact.start !== undefined)?.start !== undefined ? { start: unresolvedFacts.find((fact) => fact.start !== undefined)!.start } : {}),
         ...(unresolvedFacts.find((fact) => fact.end !== undefined)?.end !== undefined ? { end: unresolvedFacts.find((fact) => fact.end !== undefined)!.end } : {}),
+        ...(unresolvedFacts.find((fact) => fact.status !== 'possible')?.status === 'available' ? { status: 'available' as const }
+          : unresolvedFacts.find((fact) => fact.status !== 'possible')?.status === 'unavailable' ? { status: 'unavailable' as const } : {}),
         unresolvedFields: fields.length ? fields : ['availability']
       });
     }

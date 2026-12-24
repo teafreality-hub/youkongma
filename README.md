@@ -2,15 +2,15 @@
 
 線上試用：[GitHub Pages](https://teafreality-hub.github.io/youkongma/)
 
-《有空嗎》是免登入、本機優先的多人空檔工具。設定活動日期範圍與持續時長，貼上大家的回覆；工具只列出每位已辨識成員都能完整參加的連續時段。
+《有空嗎》是免登入、本機優先的多人空檔工具。設定活動日期範圍與持續時長，逐人貼上回覆；工具只列出每位成員都能完整參加的連續時段。
 
 ## 使用方式
 
-手機瀏覽器安裝、貼上流程、疑義確認、行事曆匯出與本機備份步驟見 [`docs/V2_MOBILE_GUIDE.md`](docs/V2_MOBILE_GUIDE.md)。
+手機瀏覽器安裝、逐人輸入、疑義確認、行事曆匯出與本機備份步驟見 [`docs/V3_MOBILE_GUIDE.md`](docs/V3_MOBILE_GUIDE.md)。
 
 1. 選擇活動開始與結束日期，設定活動需要持續多久，再按「確認日期範圍與活動時長」。時長支援 5 分鐘至 24 小時。
-2. 貼上逐人回覆或聊天紀錄。建議保留姓名、日期、明確起訖時間；可按「填入範例」查看格式。
-3. 按「找出符合時長的共同時段」。結果會列出全員共同空檔及活動合法開始時間；不確定的內容須先確認，不能直接算成有空。
+2. 在每位成員的欄位填姓名並貼上該人的多行回覆。也可展開「從整段聊天文字匯入」，用「姓名：」分隔成員。
+3. 按「找出符合時長的共同時段」。模糊的早晚時段會提出起訖建議，確認後才計入。結果會列出全員共同空檔及活動合法開始時間。
 
 若日期範圍或時區改變，舊解析結果會停用，需重新分析。只調整活動時長時，已確認的語句判讀會保留，系統只重新計算符合時長的結果。可在「更多」查看或修正成員、匯入表格、下載完全符合的 CSV／文字／行事曆，或備份與還原本機資料。
 
@@ -49,6 +49,8 @@ npm run licenses
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)：模組、資料流與 PWA。
 - [`docs/PARSING_RULES.md`](docs/PARSING_RULES.md)：中文語句解析及保守處理原則。
 - [`docs/V2_MOBILE_GUIDE.md`](docs/V2_MOBILE_GUIDE.md)：手機安裝、操作、校對、行事曆和備份。
+- [`docs/V3_MOBILE_GUIDE.md`](docs/V3_MOBILE_GUIDE.md)：逐人輸入、匯入與校對。
+- [`docs/ACCEPTANCE_V3.md`](docs/ACCEPTANCE_V3.md)：逐人輸入版驗收結果與限制。
 - [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md)：IndexedDB、備份和匯出格式。
 - [`docs/OPEN_SOURCE_RESEARCH.md`](docs/OPEN_SOURCE_RESEARCH.md)：候選開源工具和授權查核。
 - [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)：鎖定依賴及授權清單。

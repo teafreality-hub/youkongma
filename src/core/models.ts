@@ -40,6 +40,8 @@ export const EventSchema = z.object({
   participants: z.array(ParticipantSchema),
   messages: z.array(SourceMessageSchema),
   analysisInput: z.string().optional(),
+  analysisInputMode: z.literal('members').optional(),
+  memberInputs: z.array(z.object({ id: z.string().min(1), name: z.string(), text: z.string() })).optional(),
   analysisReferenceDate: z.string().date().optional(),
   analysisContextKey: z.string().optional(),
   createdAt: z.number().finite(),

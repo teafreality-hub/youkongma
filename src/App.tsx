@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { CalendarDays, Check, ClipboardCopy, Download, FileUp, Plus, Trash2 } from 'lucide-react';
 import { DateTime } from 'luxon';
 import type { MatchingWindow, ParseIssue, ParticipantSchedule, SemanticFact, UnresolvedQuestion } from './core/types';
-import { ingestTranscript, type IngestTranscriptResult } from './core/ingest';
+import { ingestMemberReplies, type IngestTranscriptResult } from './core/ingest';
+import { emptyMember, legacyMembers, pendingMemberBlocks, restoreMembers, type MemberInput } from './core/member-input';
+import { splitTranscript } from './core/member-grammar.mjs';
 import { EventSchema, type EventRecord, type ParticipantRecord, type SourceMessageRecord } from './core/models';
 import { findMatchingWindows } from './core/common-availability';
 import { buildDailySearchWindows } from './core/daily-search-windows';
@@ -10,7 +12,6 @@ import { createBackup, parseBackup } from './storage/backup';
 import { clearAllEvents, deleteEvent, listEvents, saveEvent } from './storage/db';
 import { parseAvailabilityTable } from './import-export/table';
 import { buildIcs, buildMatchingWindowsCsv, buildMatchingWindowsText } from './import-export/export';
-import { resolveQuickInput } from './core/quick-input';
 
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Taipei';
 
@@ -66,7 +67,7 @@ function analysisKey(contextKey: string, transcript: string) {
 
 function savedAnalysisKey(event: EventRecord) {
   return event.analysisContextKey && event.analysisInput !== undefined
-    ? analysisKey(event.analysisContextKey, event.analysisInput)
+    ? analysisKey(event.analysisContextKey, event.analysisInputMode === 'members' ? event.analysisInput : JSON.stringify(legacyMembers(event)))
     : '';
 }
 
@@ -135,6 +136,8 @@ function buildQuestions(messages: SourceMessageRecord[], participants: Participa
       dateScope: [...new Set(unresolvedFacts.flatMap((fact) => fact.dateScope))],
       ...(firstStart === undefined ? {} : { start: firstStart }),
       ...(firstEnd === undefined ? {} : { end: firstEnd }),
+      ...(unresolvedFacts.find((fact) => fact.status !== 'possible')?.status === 'available' ? { status: 'available' as const }
+        : unresolvedFacts.find((fact) => fact.status !== 'possible')?.status === 'unavailable' ? { status: 'unavailable' as const } : {}),
       unresolvedFields: fields.length ? fields : ['availability']
     }];
   });
@@ -144,6 +147,7 @@ function App() {
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [event, setEvent] = useState<EventRecord | null>(null);
   const [transcript, setTranscript] = useState('');
+  const [members, setMembers] = useState<MemberInput[]>([]);
   const [referenceDate, setReferenceDate] = useState('');
   const [durationHours, setDurationHours] = useState('2');
   const [durationMinutes, setDurationMinutes] = useState('0');
@@ -168,17 +172,11 @@ function App() {
         found = [initial];
       }
       const current = found[0]!;
-      const restoredText = current.analysisInput ?? current.messages
-        .filter((message) => message.source === 'chat-transcript')
-        .map((message) => {
-          const name = current.participants.find((person) => person.id === message.participantId)?.name;
-          return name ? `${name}：${message.rawText}` : message.rawText;
-        }).join('\n');
       setEvents(found);
       setEvent(current);
       setDurationHours(String(Math.floor(current.durationMinutes / 60)));
       setDurationMinutes(String(current.durationMinutes % 60));
-      setTranscript(restoredText);
+      setMembers(restoreMembers(current));
       const restoredReferenceDate = current.analysisReferenceDate ?? '';
       setReferenceDate(restoredReferenceDate);
       setQuestions(buildQuestions(current.messages, current.participants));
@@ -191,23 +189,26 @@ function App() {
 
   useEffect(() => {
     if (!event) return;
-    const timer = window.setTimeout(() => {
-      try {
-        const next = EventSchema.parse({ ...event, updatedAt: Date.now() });
-        void saveEvent(next).then(async () => setEvents(await listEvents()));
+    let active = true;
+    try {
+      const next = EventSchema.parse({ ...event, updatedAt: Date.now() });
+      setNotice('正在儲存至這部裝置…');
+      void saveEvent(next).then(async () => {
+        if (!active) return;
         setNotice('已儲存在這部裝置。');
-      } catch {
-        setNotice('設定無效，請檢查日期、時長或時區。');
-      }
-    }, 300);
-    return () => window.clearTimeout(timer);
+        setEvents(await listEvents());
+      }).catch(() => { if (active) setNotice('無法儲存至本機，請先下載備份。'); });
+    } catch {
+      setNotice('設定無效，請檢查日期、時長或時區。');
+    }
+    return () => { active = false; };
   }, [event]);
 
   const totalDuration = durationFromInputs(durationHours, durationMinutes);
   const rangeValid = Boolean(event && event.startDate && event.endDate && event.endDate >= event.startDate
     && DateTime.fromISO(event.startDate, { zone: 'UTC' }).isValid && DateTime.fromISO(event.endDate, { zone: 'UTC' }).isValid
     && DateTime.fromISO(event.endDate, { zone: 'UTC' }).diff(DateTime.fromISO(event.startDate, { zone: 'UTC' }), 'days').days < 366);
-  const stale = Boolean(event && hasAnalyzed && (!setupConfirmed || analysisSnapshot !== analysisKey(semanticContextKey(event, referenceDate), transcript)));
+  const stale = Boolean(event && hasAnalyzed && (!setupConfirmed || analysisSnapshot !== analysisKey(semanticContextKey(event, referenceDate), JSON.stringify(members))));
   const matchingWindows = useMemo(() => {
     const current = event;
     if (!current || !hasAnalyzed || stale || !totalDuration || !rangeValid) return [];
@@ -216,7 +217,7 @@ function App() {
       name: person.name,
       required: current.requiredParticipantIds.includes(person.id),
       ...(person.maxDurationMinutes === undefined ? {} : { maxDurationMinutes: person.maxDurationMinutes }),
-      availability: person.availability.map((interval) => ({
+      availability: [...person.availability, ...(current.analysisInputMode === 'members' ? pendingMemberBlocks(current, person.id) : [])].map((interval) => ({
         start: interval.start, end: interval.end, status: interval.status, confirmed: interval.confirmed,
         source: interval.source,
         ...(interval.preference === undefined ? {} : { preference: interval.preference }),
@@ -233,11 +234,14 @@ function App() {
     return windows;
   }, [event, hasAnalyzed, stale, totalDuration, rangeValid]);
 
-  if (!event && hasCleared) return <main className="page-shell cleared-page"><section className="panel"><p className="eyebrow">本機資料</p><h1>統計資料已清除</h1><p className="muted">這部裝置上的統計內容、貼上文字和校對結果都已移除。</p><button className="button primary" onClick={async () => { const created = newEvent(); await saveEvent(created); setEvents([created]); setEvent(created); setHasCleared(false); setSetupConfirmed(false); setHasAnalyzed(false); setTranscript(''); }}><Plus size={17} />開始新統計</button></section></main>;
+  if (!event && hasCleared) return <main className="page-shell cleared-page"><section className="panel"><p className="eyebrow">本機資料</p><h1>統計資料已清除</h1><p className="muted">這部裝置上的統計內容、貼上文字和校對結果都已移除。</p><button className="button primary" onClick={async () => { const created = newEvent(); await saveEvent(created); setEvents([created]); setEvent(created); setHasCleared(false); setSetupConfirmed(false); setHasAnalyzed(false); setTranscript(''); setMembers(restoreMembers(created)); }}><Plus size={17} />開始新統計</button></section></main>;
   if (!event) return <main className="loading">正在開啟空檔統計…</main>;
 
   const currentEvent = event;
-  const validForAnalysis = setupConfirmed && rangeValid && totalDuration !== undefined && transcript.trim().length > 0;
+  const memberNames = members.map((member) => member.name.trim().toLocaleLowerCase());
+  const validMembers = members.length > 0 && members.every((member) => member.name.trim() && member.text.trim())
+    && new Set(memberNames).size === members.length;
+  const validForAnalysis = setupConfirmed && rangeValid && totalDuration !== undefined && validMembers;
   const selectedCalendarWindowId = matchingWindows.some((window) => matchingWindowId(window) === calendarWindowId)
     ? calendarWindowId
     : matchingWindows[0] ? matchingWindowId(matchingWindows[0]) : '';
@@ -251,6 +255,37 @@ function App() {
     && selectedCalendarStart <= selectedCalendarWindow.legalStartBounds.latest);
 
   const updateEvent = (partial: Partial<EventRecord>) => setEvent((current) => current ? { ...current, ...partial, updatedAt: Date.now() } : current);
+
+  function updateMembers(next: MemberInput[]) {
+    setMembers(next);
+    updateEvent({ memberInputs: next });
+  }
+
+  function importTranscript() {
+    const parsed = splitTranscript(transcript);
+    if (!parsed.people.length || parsed.unassigned.length) {
+      setNotice('請在每位成員回覆前加上「姓名：」，並確認沒有未指定成員的文字。');
+      return;
+    }
+    if (parsed.rangeHints.length) {
+      const monthDay = (date: string) => DateTime.fromISO(date, { zone: 'UTC' }).toFormat('M/d');
+      const normalizeHint = (hint: string) => hint.split('/').map(Number).join('/');
+      if (parsed.rangeHints.some((hints) => normalizeHint(hints[0]!) !== monthDay(currentEvent.startDate)
+        || normalizeHint(hints[1]!) !== monthDay(currentEvent.endDate))) {
+        setNotice('貼文的統計範圍與上方日期不同，請先調整日期。');
+        return;
+      }
+    }
+    const next = members.filter((member) => member.name.trim() || member.text.trim()).map((member) => ({ ...member }));
+    for (const person of parsed.people) {
+      const existing = next.find((member) => member.name.trim().toLocaleLowerCase() === person.name.toLocaleLowerCase());
+      if (existing) existing.text = person.text;
+      else next.push({ id: crypto.randomUUID(), ...person });
+    }
+    updateMembers(next);
+    setTranscript('');
+    setNotice(`已匯入 ${parsed.people.length} 位成員，請檢查後分析。`);
+  }
 
   function setPreset(minutes: number) {
     setDurationHours(String(Math.floor(minutes / 60)));
@@ -270,22 +305,6 @@ function App() {
 
   function parseReplies() {
     if (!validForAnalysis) return;
-    let analysisText = transcript;
-    if (/^\s*(?:統計範圍|日期範圍)\s*[:：]/u.test(transcript)) {
-      const resolved = resolveQuickInput(transcript, DateTime.now().setZone(currentEvent.timeZone).toISODate() ?? currentEvent.startDate);
-      if (!resolved.ok) {
-        const issue = { code: 'range-review', message: resolved.message, source: transcript.split(/\r?\n/u)[0] ?? transcript, severity: 'review' as const };
-        setReviewIssues([issue]);
-        setNotice('貼文中的日期範圍無法辨識；請確認活動日期欄位或移除第一行日期範圍。');
-        return;
-      }
-      if (resolved.startDate !== currentEvent.startDate || resolved.endDate !== currentEvent.endDate) {
-        setReviewIssues([{ code: 'range-conflict', message: '貼文日期範圍與上方已確認的日期不同，請選擇一個範圍後再分析。', source: transcript.split(/\r?\n/u)[0] ?? transcript, severity: 'review' }]);
-        setNotice('貼文中的日期範圍與上方設定不一致，系統沒有覆蓋已確認的日期。');
-        return;
-      }
-      analysisText = resolved.transcript;
-    }
     const base: EventRecord = {
       ...currentEvent,
       durationMinutes: totalDuration!,
@@ -293,7 +312,7 @@ function App() {
       requiredParticipantIds: [],
       messages: []
     };
-    const result = ingestTranscript(base, analysisText, referenceDate || undefined);
+    const result = ingestMemberReplies(base, members, referenceDate || undefined);
     const analyzed = retainConfirmedSources(result, currentEvent, currentEvent.analysisContextKey === semanticContextKey(currentEvent, referenceDate));
     const participants = analyzed.participants.map((person) => ({ ...person, required: true }));
     updateEvent({
@@ -301,14 +320,16 @@ function App() {
       requiredParticipantIds: participants.map((person) => person.id),
       messages: analyzed.messages,
       durationMinutes: totalDuration!,
-      analysisInput: transcript,
+      memberInputs: members,
+      analysisInput: JSON.stringify(members),
+      analysisInputMode: 'members',
       analysisReferenceDate: referenceDate || undefined,
       analysisContextKey: semanticContextKey(currentEvent, referenceDate)
     });
     setQuestions(analyzed.unresolvedQuestions);
     setReviewIssues(analyzed.issues);
     setHasAnalyzed(true);
-    setAnalysisSnapshot(analysisKey(semanticContextKey(currentEvent, referenceDate), transcript));
+    setAnalysisSnapshot(analysisKey(semanticContextKey(currentEvent, referenceDate), JSON.stringify(members)));
     setNotice(`已辨識 ${participants.length} 位成員；尚未確認的內容不會列入共同時段。`);
   }
 
@@ -329,10 +350,18 @@ function App() {
     }
   }
 
+  function questionTimeValues(question: UnresolvedQuestion, timeZone: string) {
+    const suggested = question.code === 'daypart-review' && question.status && question.start !== undefined && question.end !== undefined;
+    const start = suggested ? timeLabel(question.start!, timeZone) : '';
+    const end = suggested ? (DateTime.fromMillis(question.end!, { zone: timeZone }).toISODate() !== question.dateScope[0] && timeLabel(question.end!, timeZone) === '00:00'
+      ? '24:00' : timeLabel(question.end!, timeZone)) : '';
+    return questionTimes[question.sourceMessageId] ?? { start, end };
+  }
+
   function confirmQuestion(question: UnresolvedQuestion) {
     const current = event;
     if (!current) return;
-    const times = questionTimes[question.sourceMessageId];
+    const times = questionTimeValues(question, current.timeZone);
     if (!times?.start || !times.end || !question.dateScope.length || !question.participantId) {
       setNotice('請先補上明確日期與起訖時間；引用他人的回覆不會自動複製。');
       return;
@@ -345,10 +374,11 @@ function App() {
     }
     const participant = current.participants.find((person) => person.id === question.participantId);
     if (!participant) return;
+    const status = question.status ?? 'available';
     const additions = question.dateScope.flatMap((date) => {
       const start = DateTime.fromISO(date, { zone: current.timeZone }).startOf('day').plus({ minutes: startMinute }).toMillis();
       const end = DateTime.fromISO(date, { zone: current.timeZone }).startOf('day').plus({ minutes: endMinute <= startMinute ? endMinute + 1440 : endMinute }).toMillis();
-      return end > start ? [{ start, end, status: 'available' as const, confirmed: true, source: `人工確認：${question.sourceText}` }] : [];
+      return end > start ? [{ start, end, status, confirmed: true, source: `reply:${participant.id}:${question.sourceText}` }] : [];
     });
     if (!additions.length) return;
     const confirmedFacts: SemanticFact[] = additions.map((interval) => ({
@@ -358,7 +388,7 @@ function App() {
       source: question.sourceText,
       sourceSpan: { start: 0, end: question.sourceText.length },
       dateScope: [DateTime.fromMillis(interval.start, { zone: current.timeZone }).toISODate()!],
-      status: 'available', start: interval.start, end: interval.end,
+      status, start: interval.start, end: interval.end,
       certainty: 'confirmed', unresolvedFields: []
     }));
     const messages = current.messages.map((message) => message.id === question.sourceMessageId ? {
@@ -373,7 +403,7 @@ function App() {
     setQuestions((current) => current.filter((item) => item.sourceMessageId !== question.sourceMessageId));
     setReviewIssues((current) => current.filter((issue) => issue.source !== `${question.participantName}：${question.sourceText}`));
     setQuestionTimes((current) => { const next = { ...current }; delete next[question.sourceMessageId]; return next; });
-    setNotice(`已將 ${question.participantName} 的 ${question.dateScope.length} 個日期加入確認空檔。`);
+    setNotice(`已確認 ${question.participantName} 的 ${question.dateScope.length} 個日期${status === 'unavailable' ? '不可用時段' : '空檔'}。`);
   }
 
   function addManualInterval(e: FormEvent<HTMLFormElement>) {
@@ -438,12 +468,9 @@ function App() {
       const restored = found[0] ?? currentEvent;
       setEvents(found);
       setEvent(restored);
-      const restoredText = restored.analysisInput ?? restored.messages.map((message) => {
-        const name = restored.participants.find((person) => person.id === message.participantId)?.name;
-        return name ? `${name}：${message.rawText}` : message.rawText;
-      }).join('\n');
       const restoredReferenceDate = restored.analysisReferenceDate ?? '';
-      setTranscript(restoredText);
+      setMembers(restoreMembers(restored));
+      setTranscript('');
       setReferenceDate(restoredReferenceDate);
       setQuestions(buildQuestions(restored.messages, restored.participants));
       setHasAnalyzed(restored.messages.length > 0);
@@ -511,19 +538,34 @@ function App() {
     </section>
 
     <section className="panel replies-panel compact-replies">
-      <div className="section-head"><div><p className="eyebrow">第二步</p><h2>貼上大家的空檔回覆</h2></div>
-        <button className="button mini outline" type="button" onClick={() => setTranscript(`小林：${event.startDate} 下午2點到6點有空\n阿明：${event.startDate} 下午3點到7點可以`)}>填入範例</button>
+      <div className="section-head"><div><p className="eyebrow">第二步</p><h2>逐人填寫空檔</h2></div>
+        <button className="button mini outline" type="button" onClick={() => updateMembers([
+          { id: crypto.randomUUID(), name: '小林', text: `${event.startDate} 下午2點到6點有空` },
+          { id: crypto.randomUUID(), name: '阿明', text: `${event.startDate} 下午3點到7點可以` }
+        ])}>填入範例</button>
       </div>
-      <p className="muted">每人一行寫姓名與空檔，也可直接貼上聊天紀錄。日期可用「12/21」或「12月21日」，時間請盡量寫明起訖。</p>
+      <p className="muted">每位成員各有一個回覆欄位，可直接貼上多行文字。日期可用「12/25」或「25號」。</p>
       <aside className="quick-instructions" aria-labelledby="quick-instructions-title">
         <h3 id="quick-instructions-title">使用方式</h3>
         <ol>
           <li><b>設定活動日期與時長</b><span>選擇開始、結束日期，並確認活動需要持續多久。</span></li>
-          <li><b>貼上每個人的回覆</b><span>建議保留姓名；可直接貼聊天紀錄或逐人整理的文字。</span></li>
-          <li><b>確認少數不確定內容</b><span>只有確切且全員完整有空的時段會列入結果。</span></li>
+          <li><b>貼上每個人的回覆</b><span>輸入姓名後貼上該人的文字；可新增成員，或從整段聊天匯入。</span></li>
+          <li><b>確認模糊時段</b><span>「下午到晚上」等詞會提供時間建議，確認後才計入。只有全員完整有空且符合活動時長的時段會列入結果。</span></li>
         </ol>
       </aside>
-      <label className="field">大家的空檔回覆<textarea aria-label="大家的空檔回覆" rows={7} placeholder={'小林：12/21 下午2點到5點有空\n阿明：12/21 下午3點到6點可以'} value={transcript} onChange={(e) => setTranscript(e.target.value)} /></label>
+      <div className="member-input-list">{members.map((member, index) => <div className="member-input-card" key={member.id}>
+        <div className="member-input-heading">
+          <label className="field">成員 {index + 1} 姓名<input aria-label={`成員 ${index + 1} 姓名`} value={member.name} placeholder="例如 小林" onChange={(e) => updateMembers(members.map((item) => item.id === member.id ? { ...item, name: e.target.value } : item))} /></label>
+          {members.length > 1 && <button className="icon-button danger" type="button" aria-label={`移除成員 ${index + 1}`} onClick={() => updateMembers(members.filter((item) => item.id !== member.id))}><Trash2 size={17} /></button>}
+        </div>
+        <label className="field">空檔回覆<textarea aria-label={`成員 ${index + 1} 空檔回覆`} rows={3} placeholder={'25號 下午到晚上\n27號 20:00後'} value={member.text} onChange={(e) => updateMembers(members.map((item) => item.id === member.id ? { ...item, text: e.target.value } : item))} /></label>
+      </div>)}</div>
+      <button className="button outline add-member" type="button" onClick={() => updateMembers([...members, emptyMember()])}><Plus size={17} />新增成員</button>
+      <details className="bulk-import"><summary>從整段聊天文字匯入</summary>
+        <p className="muted small">每位成員以「姓名：」開頭，後續可換行。同名成員的回覆會更新。</p>
+        <label className="field">整段聊天文字<textarea aria-label="整段聊天文字" rows={5} value={transcript} onChange={(e) => setTranscript(e.target.value)} placeholder={'小林：25號 下午到晚上\n阿明：25號 20:00後'} /></label>
+        <button className="button outline" type="button" disabled={!transcript.trim()} onClick={importTranscript}>匯入成員</button>
+      </details>
       <div className="quick-actions compact-actions">
         <button className="button primary parse-button" type="button" disabled={!validForAnalysis} onClick={parseReplies}><CalendarDays size={17} />找出符合時長的共同時段</button>
         {!setupConfirmed && <span className="muted small">先確認活動日期範圍與持續時長。</span>}
@@ -540,8 +582,8 @@ function App() {
             {question.dateScope.length > 0 && <p className="clarification-dates">已識別日期：{question.dateScope.map((date) => DateTime.fromISO(date, { zone: 'UTC' }).toFormat('M/d')).join('、')}</p>}
             {(question.unresolvedFields.includes('startTime') || question.unresolvedFields.includes('endTime')) && question.dateScope.length > 0 && question.participantId
               ? <div className="clarification-fields">
-                <label className="field">確認開始時間<input type="time" aria-label="確認開始時間" value={questionTimes[question.sourceMessageId]?.start ?? ''} onChange={(e) => setQuestionTimes((current) => ({ ...current, [question.sourceMessageId]: { start: e.target.value, end: current[question.sourceMessageId]?.end ?? '' } }))} /></label>
-                <label className="field">確認結束時間<input type="text" inputMode="numeric" aria-label="確認結束時間" placeholder="例如 18:00 或 24:00" value={questionTimes[question.sourceMessageId]?.end ?? ''} onChange={(e) => setQuestionTimes((current) => ({ ...current, [question.sourceMessageId]: { start: current[question.sourceMessageId]?.start ?? '', end: e.target.value } }))} /></label>
+                <label className="field">確認開始時間<input type="time" aria-label="確認開始時間" value={questionTimeValues(question, event.timeZone).start} onChange={(e) => setQuestionTimes((current) => ({ ...current, [question.sourceMessageId]: { ...questionTimeValues(question, event.timeZone), start: e.target.value } }))} /></label>
+                <label className="field">確認結束時間<input type="text" inputMode="numeric" aria-label="確認結束時間" placeholder="例如 18:00 或 24:00" value={questionTimeValues(question, event.timeZone).end} onChange={(e) => setQuestionTimes((current) => ({ ...current, [question.sourceMessageId]: { ...questionTimeValues(question, event.timeZone), end: e.target.value } }))} /></label>
                 <button className="button mini outline" type="button" onClick={() => confirmQuestion(question)}>確認此時段</button>
               </div>
               : <p className="muted small">請在原文補上明確日期與時段後重新分析；系統不會代替你猜測。</p>}
@@ -608,10 +650,10 @@ function App() {
         {reviewIssues.length > 0 && <details className="more-section"><summary>解析細節與提醒（{reviewIssues.length}）</summary><ul className="review-details">{reviewIssues.map((issue, index) => <li key={`${issue.code}-${index}`}><b>{issue.message}</b><small>原文：{issue.source}</small></li>)}</ul></details>}
         <div className="more-row">
           <button className="button outline" type="button" onClick={() => setHistoryOpen(!historyOpen)}><CalendarDays size={16} />統計紀錄</button>
-          <button className="button outline" type="button" onClick={async () => { const created = newEvent(); await saveEvent(created); const found = await listEvents(); setEvents(found); setEvent(created); setTranscript(''); setReferenceDate(''); setQuestions([]); setReviewIssues([]); setHasAnalyzed(false); setAnalysisSnapshot(''); setSetupConfirmed(false); setDurationHours('2'); setDurationMinutes('0'); setHistoryOpen(false); }}>新增統計</button>
+          <button className="button outline" type="button" onClick={async () => { const created = newEvent(); await saveEvent(created); const found = await listEvents(); setEvents(found); setEvent(created); setTranscript(''); setMembers(restoreMembers(created)); setReferenceDate(''); setQuestions([]); setReviewIssues([]); setHasAnalyzed(false); setAnalysisSnapshot(''); setSetupConfirmed(false); setDurationHours('2'); setDurationMinutes('0'); setHistoryOpen(false); }}>新增統計</button>
           <button className="text-button clear-data" type="button" onClick={async () => { if (!window.confirm('確定清除此裝置儲存的所有統計、貼上文字和校對結果？此動作無法復原。')) return; await clearAllEvents(); setEvents([]); setEvent(null); setHasCleared(true); }}>清除本機資料</button>
         </div>
-        {historyOpen && <div className="history-list">{events.map((saved) => <div className="history-row" key={saved.id}><button className="text-button" onClick={() => { setEvent(saved); const text = saved.analysisInput ?? saved.messages.map((message) => { const name = saved.participants.find((person) => person.id === message.participantId)?.name; return name ? `${name}：${message.rawText}` : message.rawText; }).join('\n'); const savedReferenceDate = saved.analysisReferenceDate ?? ''; setTranscript(text); setReferenceDate(savedReferenceDate); setDurationHours(String(Math.floor(saved.durationMinutes / 60))); setDurationMinutes(String(saved.durationMinutes % 60)); setQuestions(buildQuestions(saved.messages, saved.participants)); setHasAnalyzed(saved.messages.length > 0); setSetupConfirmed(saved.messages.length > 0 && saved.analysisContextKey === semanticContextKey(saved, savedReferenceDate)); setAnalysisSnapshot(savedAnalysisKey(saved)); setHistoryOpen(false); }}>{saved.startDate}～{saved.endDate}<small>{saved.participants.length} 位成員</small></button><button className="icon-button danger" aria-label="刪除這份統計" onClick={async () => { await deleteEvent(saved.id); const found = await listEvents(); setEvents(found); if (event.id === saved.id) setEvent(found[0] ?? null); }}><Trash2 size={15} /></button></div>)}</div>}
+        {historyOpen && <div className="history-list">{events.map((saved) => <div className="history-row" key={saved.id}><button className="text-button" onClick={() => { setEvent(saved); const savedReferenceDate = saved.analysisReferenceDate ?? ''; setMembers(restoreMembers(saved)); setTranscript(''); setReferenceDate(savedReferenceDate); setDurationHours(String(Math.floor(saved.durationMinutes / 60))); setDurationMinutes(String(saved.durationMinutes % 60)); setQuestions(buildQuestions(saved.messages, saved.participants)); setHasAnalyzed(saved.messages.length > 0); setSetupConfirmed(saved.messages.length > 0 && saved.analysisContextKey === semanticContextKey(saved, savedReferenceDate)); setAnalysisSnapshot(savedAnalysisKey(saved)); setHistoryOpen(false); }}>{saved.startDate}～{saved.endDate}<small>{saved.participants.length} 位成員</small></button><button className="icon-button danger" aria-label="刪除這份統計" onClick={async () => { await deleteEvent(saved.id); const found = await listEvents(); setEvents(found); if (event.id === saved.id) setEvent(found[0] ?? null); }}><Trash2 size={15} /></button></div>)}</div>}
       </div>
     </details>
 

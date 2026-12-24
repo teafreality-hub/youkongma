@@ -48,6 +48,7 @@ export type UnresolvedQuestion = {
   dateScope: string[];
   start?: number;
   end?: number;
+  status?: 'available' | 'unavailable';
   unresolvedFields: string[];
 };
 
